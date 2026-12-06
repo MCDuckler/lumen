@@ -14,6 +14,8 @@ pub struct NowPlaying {
     /// The player's bus name.
     pub bus: String,
     pub identity: String,
+    /// Its .desktop id (no suffix), to find its app (the dock's badge).
+    pub desktop_entry: String,
     pub title: String,
     pub artist: String,
     /// A local file for the cover, when the player gives one.
@@ -67,6 +69,7 @@ fn read(conn: &Connection, bus: &str) -> Option<NowPlaying> {
     Some(NowPlaying {
         bus: bus.to_string(),
         identity: string(prop(conn, bus, "org.mpris.MediaPlayer2", "Identity")),
+        desktop_entry: string(prop(conn, bus, "org.mpris.MediaPlayer2", "DesktopEntry")),
         title,
         artist,
         art,
@@ -81,6 +84,19 @@ fn read(conn: &Connection, bus: &str) -> Option<NowPlaying> {
 pub fn current(conn: &Connection) -> Option<NowPlaying> {
     let all: Vec<NowPlaying> = players(conn).iter().filter_map(|b| read(conn, b)).collect();
     all.iter().find(|p| p.playing).cloned().or_else(|| all.into_iter().next())
+}
+
+/// Every player that has a track or plays.
+pub fn all(conn: &Connection) -> Vec<NowPlaying> {
+    players(conn).iter().filter_map(|b| read(conn, b)).collect()
+}
+
+/// Whether player `p` belongs to the app with desktop id `app_id` / name `name`.
+pub fn is_app(p: &NowPlaying, app_id: &str, name: &str) -> bool {
+    let id = app_id.trim_end_matches(".desktop").to_lowercase();
+    let de = p.desktop_entry.trim_end_matches(".desktop").to_lowercase();
+    (!de.is_empty() && (de == id || id.ends_with(&format!(".{de}")) || de.ends_with(&format!(".{id}"))))
+        || (!p.identity.is_empty() && p.identity.eq_ignore_ascii_case(name))
 }
 
 /// A transport command (Play, Pause, PlayPause, Next, Previous, Stop, Raise) to `bus`.

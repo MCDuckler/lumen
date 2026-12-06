@@ -44,6 +44,9 @@ struct Dock {
     /// The icon the left button went down on.
     pressed: Option<usize>,
     springs: Springs,
+    /// Players that play now (desktop entry, identity), from a thread; and its version.
+    playing: std::sync::Arc<std::sync::Mutex<(u64, Vec<lumen_shell::mpris::NowPlaying>)>>,
+    playing_seen: u64,
 }
 
 /// Spring ids per app: hover lift and press.
@@ -176,6 +179,13 @@ impl Widget for Dock {
             if !self.windows(item, shell).is_empty() {
                 c.circle(x + ICON / 2.0, h as f32 - 3.5, 2.0, [1.0, 1.0, 1.0, 0.85]);
             }
+            // Playing music: a small play badge on the icon's top right, as macOS shows audio.
+            let plays = self.playing.lock().map(|p| p.1.iter().any(|n| lumen_shell::mpris::is_app(n, &item.app.id, &item.app.name))).unwrap_or(false);
+            if plays {
+                let (bx, by) = (x + ICON - 7.0, PAD - lift + 5.0);
+                c.circle(bx, by, 8.5, [0.04, 0.52, 1.0, 1.0]);
+                c.polygon(&[(bx - 2.6, by - 4.0), (bx - 2.6, by + 4.0), (bx + 4.2, by)], [1.0, 1.0, 1.0, 1.0]);
+            }
         }
         if let Some(sx) = sep {
             c.rounded_rect(sx - 0.5, PAD + 6.0, 1.0, ICON - 12.0, 0.5, [1.0, 1.0, 1.0, 0.35]);
@@ -254,6 +264,11 @@ impl Widget for Dock {
     }
 
     fn tick(&mut self) -> bool {
+        let v = self.playing.lock().map(|p| p.0).unwrap_or(0);
+        if v != self.playing_seen {
+            self.playing_seen = v;
+            return true;
+        }
         // The kept apps changed (from a dock menu): reload.
         let m = std::fs::metadata(apps::dock_conf()).and_then(|m| m.modified()).ok();
         if m != self.conf_mtime {
@@ -296,5 +311,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pinned = apps::pinned(&all);
     let font = Font::load("Geist:bold").ok_or("no font")?;
     let conf_mtime = std::fs::metadata(apps::dock_conf()).and_then(|m| m.modified()).ok();
-    layer::run(Dock { all, pinned, conf_mtime, icons: HashMap::new(), font, hover: None, bouncing: HashMap::new(), pressed: None, springs: Springs::default() })
+    layer::run(Dock { all, pinned, conf_mtime, icons: HashMap::new(), font, hover: None, bouncing: HashMap::new(), pressed: None, springs: Springs::default(), playing: watch_players(), playing_seen: 0 })
+}
+
+/// Polls the music players every 2 s; the list changes version when who plays changes.
+fn watch_players() -> std::sync::Arc<std::sync::Mutex<(u64, Vec<lumen_shell::mpris::NowPlaying>)>> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new((0u64, Vec::new())));
+    let out = shared.clone();
+    std::thread::spawn(move || {
+        let Ok(conn) = zbus::blocking::Connection::session() else { return };
+        loop {
+            let now: Vec<_> = lumen_shell::mpris::all(&conn).into_iter().filter(|p| p.playing).collect();
+            if let Ok(mut g) = shared.lock() {
+                let key = |v: &[lumen_shell::mpris::NowPlaying]| v.iter().map(|p| p.bus.clone()).collect::<Vec<_>>();
+                if key(&g.1) != key(&now) {
+                    g.0 += 1;
+                    g.1 = now;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+    out
 }
