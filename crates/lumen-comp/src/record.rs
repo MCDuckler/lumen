@@ -19,6 +19,12 @@ pub struct Recorder {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+/// `$XDG_RUNTIME_DIR/lumen-request`: one word from a shell client (Control Center) asking for
+/// something only the compositor does.
+pub fn request_file() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join("lumen-request")
+}
+
 pub fn flag() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("lumen-recording")
 }

@@ -60,6 +60,25 @@ struct Udev {
     blanked: bool,
     /// LUMEN_PROFILE: frames drawn and time spent since the last report.
     stats: Option<(std::time::Instant, u32, f64)>,
+    /// The white point the gamma ramps are set to (None: not set since the session started).
+    gamma_kelvin: Option<u32>,
+}
+
+impl Drop for Udev {
+    /// Leaves the displays neutral for whoever comes next (the console, another session).
+    fn drop(&mut self) {
+        if self.active && self.gamma_kelvin.is_some_and(|k| k != 6500) {
+            for h in &self.heads {
+                if let Ok(info) = self.drm.get_crtc(h.crtc) {
+                    let len = info.gamma_length() as usize;
+                    if len >= 2 {
+                        let ramp: Vec<u16> = (0..len).map(|i| ((i as f64 / (len - 1) as f64) * 65535.0).round() as u16).collect();
+                        let _ = self.drm.set_gamma(h.crtc, &ramp, &ramp, &ramp);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Udev {
@@ -135,7 +154,35 @@ impl Udev {
     }
 
     /// One frame on every output; a frame where only the pointer moved is cheap.
+    /// Night Shift: sets every head's gamma ramps to the wanted white point when it changed.
+    fn apply_gamma(&mut self, state: &Lumen) {
+        let want = state.settings.current.white_kelvin();
+        if !self.active || self.gamma_kelvin == Some(want) {
+            return;
+        }
+        self.gamma_kelvin = Some(want);
+        let [r, g, b] = crate::settings::kelvin_rgb(want);
+        for h in &self.heads {
+            let len = match self.drm.get_crtc(h.crtc) {
+                Ok(info) => info.gamma_length() as usize,
+                Err(e) => {
+                    tracing::warn!("gamma: {e}");
+                    continue;
+                }
+            };
+            if len < 2 {
+                continue;
+            }
+            let ramp = |k: f64| -> Vec<u16> { (0..len).map(|i| ((i as f64 / (len - 1) as f64) * k * 65535.0).round() as u16).collect() };
+            match self.drm.set_gamma(h.crtc, &ramp(r), &ramp(g), &ramp(b)) {
+                Ok(()) => tracing::info!("night shift: {} at {want} K", h.output.name()),
+                Err(e) => tracing::warn!("gamma on {}: {e}", h.output.name()),
+            }
+        }
+    }
+
     fn render_all(&mut self, state: &mut Lumen) {
+        self.apply_gamma(state);
         // A head still waiting for its last flip draws at that vblank: keep the request.
         if self.heads.iter().any(|h| h.pending) {
             return;
@@ -334,7 +381,7 @@ pub fn init(
     }
     state.draw_cursor = true;
 
-    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
+    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, gamma_kelvin: None, stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
     let handle = event_loop.handle();
 
     handle.insert_source(input_backend, |event, _, data: &mut CalloopData| {
@@ -381,6 +428,8 @@ pub fn init(
                         tracing::error!("drm activate: {e}");
                     }
                     u.active = true;
+                    // Another session may have changed the ramps.
+                    u.gamma_kelvin = None;
                     for h in &mut u.heads {
                         h.surface.reset_buffers();
                         h.pending = false;

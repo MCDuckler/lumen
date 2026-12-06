@@ -105,3 +105,13 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 ## Apps
 - [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
       "no GPU adapter can draw this window", send me the log; `WGPU_BACKEND=gl serein` works meanwhile.
+
+## Control Center (rework)
+- [ ] Wi-Fi chevron → list; click a known network connects; secured unknown → password, Enter joins.
+- [ ] Bluetooth list: connect/disconnect a device; battery % shows.
+- [ ] Sound chevron: switch output (e.g. headphones), mic slider.
+- [ ] Display chevron: Night Shift on → screen warms; warmth slider; keyboard light slider.
+- [ ] Round buttons: Airplane (all radios off/on), Record (starts, stop in menu bar), Screenshot (region).
+- [ ] Timers: Pause Media 15 → menu bar shows stopwatch; Off cancels.
+- [ ] Power: Restart/Shut Down need a second click (don't actually confirm unless you mean it).
+- [ ] Lock button locks.

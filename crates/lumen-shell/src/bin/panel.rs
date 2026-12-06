@@ -35,6 +35,8 @@ struct Panel {
     rec_x: (f32, f32),
     /// Focus (Do Not Disturb) is on: a moon in the bar.
     focus: bool,
+    /// A Control Center timer runs: minutes left on the soonest.
+    timer: Option<u32>,
 }
 
 /// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
@@ -181,6 +183,18 @@ impl Widget for Panel {
         if !items.is_empty() {
             rx -= 4.0;
         }
+        // A running timer: a small stopwatch and the minutes left.
+        if let Some(m) = self.timer {
+            let t = format!("{m}m");
+            let tw = self.regular.width(&t, TEXT * c.scale) / c.scale;
+            rx -= 22.0 + tw;
+            let (cx, cy) = (rx + 8.0, h as f32 / 2.0 + 0.5);
+            c.ring(cx, cy, 6.0, 1.5, fg);
+            c.polyline(&[(cx, cy), (cx, cy - 3.5)], 1.5, fg);
+            c.rounded_rect(cx - 2.0, cy - 9.0, 4.0, 1.6, 0.8, fg);
+            Self::label(c, &self.regular, &t, rx + 18.0, base, 1.0, k);
+            rx -= 4.0;
+        }
         // Focus: a crescent moon.
         if self.focus {
             rx -= 24.0;
@@ -263,6 +277,9 @@ impl Widget for Panel {
         let focus = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
         let changed = changed || focus != self.focus;
         self.focus = focus;
+        let timer = ["media", "sleep", "off"].iter().filter_map(|k| timer_left(k)).min();
+        let changed = changed || timer != self.timer;
+        self.timer = timer;
         self.tray_seen = tv;
         self.clock = c;
         self.battery = b;
@@ -287,7 +304,15 @@ impl Panel {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let regular = Font::load("Geist").ok_or("no font for Geist")?;
     let bold = Font::load("Geist:bold").ok_or("no bold font")?;
-    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false })
+    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false, timer: None })
+}
+
+/// Minutes left on a Control Center timer ($XDG_RUNTIME_DIR/lumen-timer-KIND holds its end).
+fn timer_left(kind: &str) -> Option<u32> {
+    let p = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(format!("lumen-timer-{kind}"));
+    let end: u64 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    (end > now).then(|| ((end - now) as f64 / 60.0).ceil() as u32)
 }
 
 /// A crescent moon centred at (x, y), radius r: the outer circle's left side and the edge of a

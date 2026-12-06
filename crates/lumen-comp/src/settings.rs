@@ -18,6 +18,21 @@ pub struct Settings {
     /// Key repeat: delay in ms and rate in keys per second.
     pub repeat_delay: i32,
     pub repeat_rate: i32,
+    /// Night Shift: a warmer white point on the displays (udev: the CRTC gamma ramps).
+    pub night_shift: bool,
+    /// Its colour temperature in kelvin, 2700 (very warm) .. 6500 (neutral).
+    pub night_temp: u32,
+}
+
+impl Settings {
+    /// The white point the displays should show now (6500: neutral).
+    pub fn white_kelvin(&self) -> u32 {
+        if self.night_shift {
+            self.night_temp
+        } else {
+            6500
+        }
+    }
 }
 
 impl Default for Settings {
@@ -31,6 +46,8 @@ impl Default for Settings {
             pointer_speed: 0.0,
             repeat_delay: 200,
             repeat_rate: 25,
+            night_shift: false,
+            night_temp: 4000,
         }
     }
 }
@@ -64,10 +81,32 @@ pub fn parse(text: &str) -> Settings {
             "pointer_speed" => s.pointer_speed = v.parse::<f64>().unwrap_or(0.0).clamp(-1.0, 1.0),
             "repeat_delay" => s.repeat_delay = v.parse::<i32>().unwrap_or(200).clamp(100, 2000),
             "repeat_rate" => s.repeat_rate = v.parse::<i32>().unwrap_or(25).clamp(1, 100),
+            "night_shift" => s.night_shift = flag(v),
+            "night_temp" => s.night_temp = v.parse::<u32>().unwrap_or(4000).clamp(2700, 6500),
             _ => {}
         }
     }
     s
+}
+
+/// RGB multipliers (0..1) for a black-body white point, normalised so 6500 K is neutral
+/// (Tanner Helland's fit; the range Night Shift uses is all that matters).
+pub fn kelvin_rgb(k: u32) -> [f64; 3] {
+    let t = k as f64 / 100.0;
+    let r = if t <= 66.0 { 255.0 } else { 329.698_727_446 * (t - 60.0).powf(-0.133_204_759_2) };
+    let g = if t <= 66.0 { 99.470_802_586_1 * t.ln() - 161.119_568_166_1 } else { 288.122_169_528_3 * (t - 60.0).powf(-0.075_514_849_2) };
+    let b = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.517_731_223_1 * (t - 10.0).ln() - 305.044_792_730_7
+    };
+    let n = |v: f64| (v / 255.0).clamp(0.0, 1.0);
+    let (r0, g0, b0) = (n(r), n(g), n(b));
+    // 6500 K by the same fit, to scale it to white.
+    let w = [1.0, (99.470_802_586_1 * 65f64.ln() - 161.119_568_166_1) / 255.0, (138.517_731_223_1 * 55f64.ln() - 305.044_792_730_7) / 255.0];
+    [(r0 / w[0]).min(1.0), (g0 / w[1]).min(1.0), (b0 / w[2]).min(1.0)]
 }
 
 /// Which options the command line set; those keep their values.
@@ -165,5 +204,14 @@ mod tests {
         assert!(s.natural_scroll);
         assert_eq!(s.pointer_speed, 1.0);
         assert_eq!(s.lock_after, Some(600));
+        assert!(!s.night_shift);
+    }
+
+    #[test]
+    fn white_points() {
+        let n = kelvin_rgb(6500);
+        assert!(n.iter().all(|c| (c - 1.0).abs() < 0.02), "{n:?}");
+        let w = kelvin_rgb(3000);
+        assert!(w[0] > 0.99 && w[1] < 0.8 && w[2] < 0.5, "{w:?}");
     }
 }

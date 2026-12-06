@@ -265,6 +265,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let every = std::time::Duration::from_millis(100);
         event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(every), move |_, _, data| {
+            data.state.take_request();
             if data.state.recorder.is_some() {
                 if !crate::record::flag().exists() && data.state.recorder.as_ref().is_some_and(|r| r.started.elapsed().as_secs_f64() > 0.5) {
                     data.state.toggle_recording();

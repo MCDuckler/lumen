@@ -41,6 +41,35 @@ enum Action {
 
 impl Lumen {
     /// Starts recording the output under the pointer, or stops the running recording.
+    /// Acts on a word a shell client left in the request file (see record::request_file).
+    pub fn take_request(&mut self) {
+        let p = crate::record::request_file();
+        let Ok(word) = std::fs::read_to_string(&p) else { return };
+        let _ = std::fs::remove_file(&p);
+        tracing::info!("request: {}", word.trim());
+        match word.trim() {
+            "record" => self.toggle_recording(),
+            "screenshot" => self.capture_pending = true,
+            "screenshot-region" => {
+                self.region = Some(None);
+                let pointer = self.seat.get_pointer().unwrap();
+                let loc = pointer.current_location();
+                let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+                pointer.motion(self, None, &MotionEvent { location: loc, serial, time: self.start_time.elapsed().as_millis() as u32 });
+                pointer.frame(self);
+            }
+            "lock" => {
+                if self.lock_spawned.is_none_or(|t| t.elapsed().as_secs() > 2) {
+                    self.lock_spawned = Some(std::time::Instant::now());
+                    self.spawn_client("lumen-lock");
+                }
+            }
+            "logout" => self.loop_signal.stop(),
+            other => tracing::warn!("unknown request {other:?}"),
+        }
+        self.queue_redraw();
+    }
+
     pub fn toggle_recording(&mut self) {
         if let Some(r) = self.recorder.take() {
             r.stop();

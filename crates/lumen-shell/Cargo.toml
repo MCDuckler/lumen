@@ -27,7 +27,7 @@ path = "src/bin/notifyd.rs"
 
 [[bin]]
 name = "lumen-control"
-path = "src/bin/control.rs"
+path = "src/bin/control/main.rs"
 
 [[bin]]
 name = "lumen-sessiond"

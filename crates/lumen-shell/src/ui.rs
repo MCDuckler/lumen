@@ -236,6 +236,19 @@ impl Canvas {
     }
 
     /// Fills the whole canvas.
+    /// Fades everything drawn so far to `k` (0..1) of its opacity: the pixmap is
+    /// premultiplied, so every channel scales.
+    pub fn fade(&mut self, k: f32) {
+        let k = k.clamp(0.0, 1.0);
+        if k >= 1.0 {
+            return;
+        }
+        let m = (k * 256.0) as u32;
+        for b in self.pixmap.data_mut() {
+            *b = ((*b as u32 * m) >> 8) as u8;
+        }
+    }
+
     pub fn fill(&mut self, color: Color) {
         let (w, h) = (self.pixmap.width() as f32 / self.scale, self.pixmap.height() as f32 / self.scale);
         self.rounded_rect(0.0, 0.0, w, h, 0.0, color);
