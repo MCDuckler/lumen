@@ -25,6 +25,11 @@ pub fn init_dmabuf(state: &mut Lumen, dh: &DisplayHandle, renderer: &GlesRendere
     let node = EGLDevice::device_for_display(renderer.egl_context().display())
         .ok()
         .and_then(|d| d.try_get_render_node().ok().flatten());
+    tracing::info!(
+        "linux-dmabuf: {} formats, main device {}",
+        formats.iter().count(),
+        node.as_ref().map(|n| n.dev_path().map(|p| p.display().to_string()).unwrap_or_else(|| "?".into())).unwrap_or_else(|| "none (no feedback)".into())
+    );
     let global = match node.and_then(|n| DmabufFeedbackBuilder::new(n.dev_id(), formats.clone()).build().ok()) {
         Some(feedback) => state
             .dmabuf_state

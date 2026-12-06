@@ -81,3 +81,7 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 ## Still needs you at the hardware
 - HDMI monitor on the NVIDIA GPU.
 - Screen sharing (needs xdg-desktop-portal-wlr + session/install.sh).
+
+## Apps
+- [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
+      "no GPU adapter can draw this window", send me the log; `WGPU_BACKEND=gl serein` works meanwhile.
