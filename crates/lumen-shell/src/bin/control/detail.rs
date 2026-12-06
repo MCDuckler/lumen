@@ -177,13 +177,16 @@ pub struct Detail {
     pub confirm: Option<(&'static str, std::time::Instant)>,
     /// The header switch's hover.
     pub rows: Vec<Row>,
+    /// How far the list is scrolled (px), and the most it can be.
+    pub scroll: f32,
+    pub max_scroll: f32,
     /// Row tops (y) as last laid out.
     pub tops: Vec<f32>,
 }
 
 impl Detail {
     pub fn new(module: Module, from: (f32, f32, f32, f32)) -> Detail {
-        Detail { module, from, closing: false, hover: None, pressed: None, drag: None, join: None, confirm: None, rows: Vec::new(), tops: Vec::new() }
+        Detail { module, from, closing: false, hover: None, pressed: None, drag: None, join: None, confirm: None, rows: Vec::new(), scroll: 0.0, max_scroll: 0.0, tops: Vec::new() }
     }
 }
 
@@ -216,7 +219,7 @@ impl Control {
                     if !known.is_empty() {
                         v.push(Row::Section("Known Networks".into()));
                     }
-                    for n in known.iter().chain(other.iter()).take(9) {
+                    for n in known.iter().chain(other.iter()).take(30) {
                         if !n.known && !n.active && !v.iter().any(|r| matches!(r, Row::Section(s) if s == "Other Networks")) {
                             v.push(Row::Section("Other Networks".into()));
                         }
@@ -242,7 +245,7 @@ impl Control {
             Module::Bluetooth => {
                 if self.st.bluetooth == Some(true) {
                     v.push(Row::Section("Devices".into()));
-                    for b in lists.bt.iter().take(8) {
+                    for b in lists.bt.iter().take(30) {
                         let sub = if b.connected { "Connected".to_string() } else { "Not connected".to_string() };
                         let trail = match b.battery {
                             Some(p) if b.connected => Trail::Battery(p),
@@ -362,16 +365,24 @@ impl Control {
         c.rounded_rect(x + 14.0, y + HEADER - 4.0, w - 28.0, 1.0, 0.5, white(0.12));
         // Rows.
         let mut tops = Vec::with_capacity(rows.len());
-        let mut ry = y + HEADER + 2.0;
+        let top_limit = y + HEADER - 2.0;
         let bottom = y + hh - 8.0;
+        let total: f32 = rows.iter().map(row_h).sum();
+        let max_scroll = (total - (bottom - (y + HEADER + 2.0))).max(0.0);
         let d = self.detail.as_ref().unwrap();
+        // Clamped here only: mid-morph sizes (an overshoot) must not change the stored offset.
+        let scroll = d.scroll.min(max_scroll);
+        let mut ry = y + HEADER + 2.0 - scroll;
         let (hover, pressed, drag, join) = (d.hover, d.pressed, d.drag, d.join.clone());
         for (i, row) in rows.iter().enumerate() {
-            tops.push(ry);
             let rh = row_h(row);
-            if ry + rh > bottom + 0.5 {
-                break;
+            // Rows not wholly inside the list area are skipped (and take no clicks).
+            if ry < top_limit || ry + rh > bottom + 0.5 {
+                tops.push(-1.0e6);
+                ry += rh;
+                continue;
             }
+            tops.push(ry);
             let (rx, rw) = (x + 8.0, w - 16.0);
             match row {
                 Row::Section(t) => {
@@ -488,6 +499,15 @@ impl Control {
         if let Some(d) = self.detail.as_mut() {
             d.rows = rows;
             d.tops = tops;
+            d.max_scroll = max_scroll;
+        }
+        // A thin scroll indicator while the list is longer than the panel.
+        if max_scroll > 0.0 {
+            let d = self.detail.as_ref().unwrap();
+            let area = bottom - (y + HEADER + 2.0);
+            let bar = (area * area / (area + max_scroll)).max(24.0);
+            let by = y + HEADER + 2.0 + (area - bar) * (d.scroll.min(max_scroll) / max_scroll);
+            c.rounded_rect(x + w - 6.0, by, 3.0, bar, 1.5, white(0.28));
         }
     }
 

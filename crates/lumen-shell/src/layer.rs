@@ -129,6 +129,11 @@ pub trait Widget: Sized + 'static {
     fn press(&mut self, _x: f64, _y: f64, _shell: &ShellModel) -> bool {
         false
     }
+    /// Wheel or two-finger scroll: `dy` in logical px (positive: content moves up). Returns
+    /// whether to redraw.
+    fn scroll(&mut self, _dy: f64, _shell: &ShellModel) -> bool {
+        false
+    }
     /// Pointer moved with the left button held. Returns whether to redraw.
     fn drag(&mut self, _x: f64, _y: f64, _shell: &ShellModel) -> bool {
         false
@@ -524,6 +529,12 @@ impl<W: Widget> PointerHandler for App<W> {
                 PointerEventKind::Press { button: 0x110, .. } => {
                     self.pressed = true;
                     if self.widget.press(x, y, &self.model) {
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Axis { vertical, .. } => {
+                    let dy = if vertical.absolute != 0.0 { vertical.absolute } else { vertical.discrete as f64 * 40.0 };
+                    if dy != 0.0 && self.widget.scroll(dy, &self.model) {
                         self.dirty = true;
                     }
                 }

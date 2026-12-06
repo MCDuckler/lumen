@@ -1057,6 +1057,17 @@ impl Widget for Control {
         true
     }
 
+    fn scroll(&mut self, dy: f64, _shell: &ShellModel) -> bool {
+        match self.detail.as_mut() {
+            Some(d) if !d.closing && d.max_scroll > 0.0 => {
+                let before = d.scroll.min(d.max_scroll);
+                d.scroll = (before + dy as f32).clamp(0.0, d.max_scroll);
+                d.scroll != before
+            }
+            _ => false,
+        }
+    }
+
     fn animating(&self) -> bool {
         self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some())
     }
@@ -1322,6 +1333,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Tests: LUMEN_CC_OPEN=wifi|bt|sound|display|energy|timers|power opens that detail.
     if let Some(m) = std::env::var("LUMEN_CC_OPEN").ok().and_then(|s| Module::from_name(&s)) {
         control.open_detail(m, (PAD, PAD, W - 2.0 * PAD, TILE_H));
+        if let (Some(d), Some(px)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_SCROLL").ok().and_then(|v| v.parse::<f32>().ok())) {
+            d.scroll = px;
+        }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     layer::run(control)
