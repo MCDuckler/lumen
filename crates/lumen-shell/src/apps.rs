@@ -166,6 +166,70 @@ pub fn icon_path(app: &App, size: u16) -> Option<PathBuf> {
 }
 
 /// Starts the app, dropping the field codes from Exec.
+/// Opens `uris` (file:// or plain paths) with `app`, by its Exec line's %f/%F/%u/%U, or
+/// after the command when it names none.
+pub fn launch_with(app: &App, uris: &[String]) {
+    let Some(exec) = &app.exec else {
+        return;
+    };
+    let paths: Vec<String> = uris
+        .iter()
+        .map(|u| match u.strip_prefix("file://") {
+            Some(p) => percent_decode(p),
+            None => u.clone(),
+        })
+        .collect();
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut args: Vec<String> = Vec::new();
+    let mut used = false;
+    for part in exec.split_whitespace() {
+        match part {
+            "%F" => {
+                args.extend(paths.iter().map(|p| quote(p)));
+                used = true;
+            }
+            "%U" => {
+                args.extend(uris.iter().map(|u| quote(u)));
+                used = true;
+            }
+            "%f" => {
+                args.extend(paths.first().map(|p| quote(p)));
+                used = true;
+            }
+            "%u" => {
+                args.extend(uris.first().map(|u| quote(u)));
+                used = true;
+            }
+            p if p.starts_with('%') => {}
+            p => args.push(p.to_string()),
+        }
+    }
+    if !used {
+        args.extend(paths.iter().map(|p| quote(p)));
+    }
+    if let Err(e) = Command::new("sh").arg("-c").arg(args.join(" ")).spawn() {
+        eprintln!("launch {}: {e}", app.id);
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn launch(app: &App) {
     let Some(exec) = &app.exec else {
         return;

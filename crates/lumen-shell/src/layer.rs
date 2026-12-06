@@ -14,6 +14,11 @@ use lumen_protocols::client::{
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
+    data_device_manager::{
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        DataDeviceManagerState,
+    },
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -31,7 +36,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     globals::{registry_queue_init, GlobalList},
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_data_device, wl_data_device_manager::DndAction, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     Connection, Dispatch, Proxy, QueueHandle,
 };
 
@@ -155,6 +160,15 @@ pub trait Widget: Sized + 'static {
     fn animating(&self) -> bool {
         false
     }
+    /// Takes files dragged onto it (drag and drop): `drag_over` follows the drag (None: it
+    /// left), `dropped` gets the files' URIs where they were let go.
+    fn accepts_drops(&self) -> bool {
+        false
+    }
+    fn drag_over(&mut self, _pos: Option<(f64, f64)>, _shell: &ShellModel) -> bool {
+        false
+    }
+    fn dropped(&mut self, _x: f64, _y: f64, _uris: Vec<String>, _shell: &ShellModel, _ctl: &Ctl) {}
 }
 
 pub struct App<W: Widget> {
@@ -171,6 +185,13 @@ pub struct App<W: Widget> {
     compositor: CompositorState,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    data_manager: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    /// Where a drag is over this surface.
+    drag_at: Option<(f64, f64)>,
+    /// Dropped files, read on a thread: (x, y, uris).
+    drops: (std::sync::mpsc::Sender<(f64, f64, Vec<String>)>, std::sync::mpsc::Receiver<(f64, f64, Vec<String>)>),
+    conn: Connection,
     mods: Modifiers,
     wants_keyboard: bool,
 
@@ -261,6 +282,11 @@ pub fn run_with<W: Widget>(
         compositor,
         pointer: None,
         keyboard: None,
+        data_manager: widget.accepts_drops().then(|| DataDeviceManagerState::bind(&globals, &qh).ok()).flatten(),
+        data_device: None,
+        drag_at: None,
+        drops: std::sync::mpsc::channel(),
+        conn: conn.clone(),
         mods: Modifiers::default(),
         wants_keyboard: spec.keyboard,
         model,
@@ -289,6 +315,12 @@ pub fn run_with<W: Widget>(
     })?;
     handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app| {
         if app.widget.animating() {
+            app.dirty = true;
+        }
+        while let Ok((x, y, uris)) = app.drops.1.try_recv() {
+            let ctl = Ctl { shell: app.shell.as_ref(), exit: Default::default() };
+            app.widget.dropped(x, y, uris, &app.model, &ctl);
+            app.want_exit |= ctl.exit.get();
             app.dirty = true;
         }
         TimeoutAction::ToDuration(Duration::from_millis(16))
@@ -454,6 +486,9 @@ impl<W: Widget> SeatHandler for App<W> {
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if self.data_device.is_none() {
+                self.data_device = self.data_manager.as_ref().map(|m| m.get_data_device(qh, &seat));
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() && self.wants_keyboard {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -616,4 +651,71 @@ impl<W: Widget> Dispatch<LumenShellV1, ()> for App<W> {
         }
         app.dirty = true;
     }
+}
+
+/// Files dragged in: offered as text/uri-list, taken as a copy.
+impl<W: Widget> DataDeviceHandler for App<W> {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, x: f64, y: f64, surface: &wl_surface::WlSurface) {
+        if surface != self.layer.wl_surface() {
+            return;
+        }
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else {
+            return;
+        };
+        let files = offer.with_mime_types(|m| m.iter().any(|t| t == "text/uri-list"));
+        offer.accept_mime_type(offer.serial, files.then(|| "text/uri-list".to_string()));
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        if files {
+            self.drag_at = Some((x, y));
+            if self.widget.drag_over(Some((x, y)), &self.model) {
+                self.dirty = true;
+            }
+        }
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
+        if self.drag_at.take().is_some() && self.widget.drag_over(None, &self.model) {
+            self.dirty = true;
+        }
+    }
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, x: f64, y: f64) {
+        if self.drag_at.is_some() {
+            self.drag_at = Some((x, y));
+            if self.widget.drag_over(Some((x, y)), &self.model) {
+                self.dirty = true;
+            }
+        }
+    }
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
+        let Some((x, y)) = self.drag_at.take() else { return };
+        let _ = self.widget.drag_over(None, &self.model);
+        self.dirty = true;
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else {
+            return;
+        };
+        let Ok(pipe) = offer.receive("text/uri-list".to_string()) else { return };
+        let _ = self.conn.flush();
+        let (tx, conn) = (self.drops.0.clone(), self.conn.clone());
+        // The source writes once it sees our request: read off the loop.
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut text = String::new();
+            let mut f = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
+            let _ = f.read_to_string(&mut text);
+            offer.finish();
+            offer.destroy();
+            let _ = conn.flush();
+            let uris: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+            if !uris.is_empty() {
+                let _ = tx.send((x, y, uris));
+            }
+        });
+    }
+}
+
+impl<W: Widget> DataOfferHandler for App<W> {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, offer: &mut DragOffer, _: DndAction) {
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+    }
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
 }

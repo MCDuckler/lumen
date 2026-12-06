@@ -251,6 +251,31 @@ impl Widget for Dock {
         changed
     }
 
+    fn accepts_drops(&self) -> bool {
+        true
+    }
+
+    /// Files dragged over an icon light it like a hover.
+    fn drag_over(&mut self, pos: Option<(f64, f64)>, shell: &ShellModel) -> bool {
+        self.hover(pos, shell)
+    }
+
+    /// Files let go on an icon: opened with that app (as macOS's dock does).
+    fn dropped(&mut self, x: f64, y: f64, uris: Vec<String>, shell: &ShellModel, _ctl: &Ctl) {
+        let items = self.items(shell);
+        let (xs, _, _) = Self::layout(&items);
+        if (y as f32) < TOP {
+            return;
+        }
+        let Some(i) = xs.iter().position(|&ix| x as f32 >= ix && (x as f32) < ix + ICON) else {
+            return;
+        };
+        apps::launch_with(&items[i].app, &uris);
+        if self.windows(&items[i], shell).is_empty() {
+            self.bouncing.insert(items[i].app.id.clone(), Instant::now());
+        }
+    }
+
     fn right_click(&mut self, x: f64, _y: f64, shell: &ShellModel, _ctl: &Ctl) {
         let items = self.items(shell);
         let (xs, _, w) = Self::layout(&items);

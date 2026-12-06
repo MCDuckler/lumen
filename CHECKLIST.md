@@ -90,6 +90,8 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] While music plays (Spotify, the Desk): ▶ badge on its dock icon; right-click it shows the
       track with Pause / Next.
 - [ ] Clicking the app in front with 2+ windows cycles them.
+- [ ] Drag a file from Files onto a dock icon (e.g. a picture onto GIMP): the icon lights while
+      over it, the app opens the file. RAW files onto Photoshopper (once installed) import.
 
 ## Apps
 - [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
