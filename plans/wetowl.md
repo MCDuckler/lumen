@@ -64,7 +64,7 @@ Repo: ~/IdeaProjects/muse-desk (branch desk, Rust workspace desk/). Lumen: ~/Ide
       in Lumen's glass menu (shared with photoshopper.md).
 ### N5 Smoothness
 - [ ] Desk launches into Listen when started from the dock while nothing is loaded (pref).
-- [ ] Dock icon shows a small play badge while playing; dock menu gets ⏯ / Next.
+- [x] Dock icon shows a small play badge while playing; dock menu gets ⏯ / Next.
 - [ ] Activities search finds records ("play <title>") through the Desk's library API
       (desk exposes a search over MPRIS-adjacent D-Bus `io.wetowl.Desk.Search`).
 

@@ -37,6 +37,8 @@ enum Do {
     Pin(bool),
     /// A tray item's menu entry (DBusMenu id).
     Tray(i32),
+    /// The dock app's music player: an MPRIS method (PlayPause, Next).
+    Media(&'static str),
     Nothing,
 }
 
@@ -56,6 +58,8 @@ struct DockAt {
     cx: f32,
     dock_w: f32,
     bottom: f32,
+    /// The app's music player, if it has one with a track.
+    player: Option<lumen_shell::mpris::NowPlaying>,
 }
 
 #[derive(Clone)]
@@ -96,6 +100,14 @@ impl Menu {
             .collect();
         let kept = apps::pinned(&self.apps).iter().any(|a| a.id == d.app.id);
         let mut v = Vec::new();
+        // Its music first, as macOS's Music menu: what plays and the transport.
+        if let Some(p) = &d.player {
+            let what = if p.artist.is_empty() { p.title.clone() } else { format!("{} – {}", p.title, p.artist) };
+            v.push(row(&what, "", Do::Nothing, false));
+            v.push(row(if p.playing { "Pause" } else { "Play" }, "", Do::Media("PlayPause"), !p.playing || p.can_pause));
+            v.push(row("Next", "", Do::Media("Next"), p.can_next));
+            v.push(Item::Sep);
+        }
         for t in &mine {
             let label = if t.title.is_empty() { d.app.name.clone() } else { t.title.clone() };
             v.push(Item::Row { label, keys: "", what: Do::Activate(t.id), enabled: true, checked: t.id == shell.active });
@@ -289,6 +301,13 @@ impl Menu {
                     apps::set_pinned(&self.apps, &d.app.id, *keep);
                 }
             }
+            Do::Media(m) => {
+                if let Some(p) = self.dock.as_ref().and_then(|d| d.player.as_ref()) {
+                    if let Ok(conn) = zbus::blocking::Connection::session() {
+                        lumen_shell::mpris::command(&conn, &p.bus, m);
+                    }
+                }
+            }
             Do::Tray(id) => {
                 if let Some(t) = &self.tray {
                     lumen_shell::sni::menu_clicked(&t.bus, &t.path, *id);
@@ -468,7 +487,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let f = |i: usize| args.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
         let id = args.get(1).cloned().unwrap_or_default();
         let app = all.iter().find(|a| a.id == id).cloned().unwrap_or(App { id: id.clone(), name: apps::pretty(&id), icon: None, exec: None, wm_class: None });
-        DockAt { app, cx: f(2), dock_w: f(3), bottom: f(4) }
+        // A quick look for its player (D-Bus, before the menu shows; a few ms).
+        let player = zbus::blocking::Connection::session()
+            .ok()
+            .and_then(|c| lumen_shell::mpris::all(&c).into_iter().find(|p| lumen_shell::mpris::is_app(p, &app.id, &app.name)));
+        DockAt { app, cx: f(2), dock_w: f(3), bottom: f(4), player }
     });
     // lumen-menu --sni BUS MENU_PATH ICON_CX TITLE
     let tray = (args.first().map(String::as_str) == Some("--sni")).then(|| {
