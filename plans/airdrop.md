@@ -59,8 +59,8 @@ visibility setting is just `airdrop = off` in settings.conf so far.
       progress into the state file.
 - [x] done → banner "Received 3 files" with [Show] (opens folder / file) and, for ARW/JPG,
       [Import to Photoshopper] (see photoshopper.md P3).
-- [ ] Visibility setting: Off / Everyone (10 min, like macOS) / Everyone; persisted in
-      settings.conf `airdrop = off|10min|on`.
+- [x] Visibility setting: Off / Everyone for 10 Minutes / Everyone; settings.conf
+      `airdrop = off|on|until:<unix secs>`; the CC tile cycles them and shows minutes left.
 - Test: headless with a scripted LocalSend client (python, protocol replay) on a private
   netns or loopback; real iPhone with the LocalSend app on the same Wi-Fi.
 
@@ -73,12 +73,15 @@ visibility setting is just `airdrop = off` in settings.conf so far.
 - [x] Control Center tile with the visibility; long-press → device list.
 
 ### P3 Polish and trust
-- [ ] https (rcgen self-signed cert, fingerprint = cert sha256), refuse downgrade for
-      known peers.
+- [x] https (self-signed P-256 cert made by `openssl req` once, system OpenSSL via the
+      `openssl` crate; fingerprint = cert sha256; first byte 0x16 → TLS, else plain HTTP on the
+      same port); known HTTPS peers never downgraded. Tested in a netns: TLS 1.3 upload.
 - [ ] "Contacts only" = remembered peers (fingerprint list) auto-shown, others need the
       Everyone window; optional auto-accept from my own devices (the iPhone).
 - [x] Text/URL drops (banner + Copy; Open for URLs still to do) (LocalSend "message"): banner with Copy / Open.
-- [ ] Resume / cancel both ways; firewall hint if 53317 is blocked (ufw check).
+- [x] Firewall hint: ufw enabled + DROP policy + no 53317 rule → banner with the `ufw allow`
+      command (Copy). (This laptop: ufw ENABLED=no, so nothing blocks.)
+- [ ] Resume / cancel both ways.
 
 ### P4 Phone side
 - [ ] Document "send from iPhone": LocalSend app (share sheet → LocalSend → this laptop).

@@ -301,7 +301,7 @@ impl Drop_ {
 
 // ---------- HTTP ----------
 
-fn respond(stream: &mut TcpStream, code: u16, body: &Value) {
+fn respond(stream: &mut impl Write, code: u16, body: &Value) {
     let text = if body.is_null() { String::new() } else { body.to_string() };
     let reason = match code {
         200 => "OK",
@@ -325,10 +325,28 @@ fn query(path: &str) -> (String, HashMap<String, String>) {
     (p.to_string(), map)
 }
 
-fn handle(drop: &Drop_, stream: TcpStream) -> std::io::Result<()> {
+/// One connection: HTTPS when its first byte starts a TLS handshake (LocalSend's default),
+/// plain HTTP otherwise (older peers, `protocol: http`).
+fn accept(drop: &Drop_, tls: Option<&openssl::ssl::SslAcceptor>, stream: TcpStream) -> std::io::Result<()> {
     let peer_ip = stream.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut first = [0u8; 1];
+    let is_tls = stream.peek(&mut first)? == 1 && first[0] == 0x16;
+    match (is_tls, tls) {
+        (true, Some(acceptor)) => match acceptor.accept(stream) {
+            Ok(s) => handle(drop, s, peer_ip),
+            Err(e) => {
+                eprintln!("lumen-drop: TLS handshake with {peer_ip} failed: {e}");
+                Ok(())
+            }
+        },
+        (true, None) => Ok(()),
+        (false, _) => handle(drop, stream, peer_ip),
+    }
+}
+
+fn handle<S: Read + Write>(drop: &Drop_, stream: S, peer_ip: IpAddr) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
@@ -345,9 +363,8 @@ fn handle(drop: &Drop_, stream: TcpStream) -> std::io::Result<()> {
             }
         }
     }
-    let mut out = stream;
     let (route, q) = query(&path);
-    let json_body = |reader: &mut BufReader<TcpStream>| -> Value {
+    let json_body = |reader: &mut BufReader<S>| -> Value {
         let mut b = vec![0u8; len.min(8 << 20) as usize];
         let _ = reader.read_exact(&mut b);
         serde_json::from_slice(&b).unwrap_or(Value::Null)
@@ -361,11 +378,12 @@ fn handle(drop: &Drop_, stream: TcpStream) -> std::io::Result<()> {
                 ls::remember(p);
             }
         }
-        respond(&mut out, 404, &json!({"message": "receiving is off"}));
+        respond(reader.get_mut(), 404, &json!({"message": "receiving is off"}));
+        let _ = reader.get_mut().flush();
         return Ok(());
     }
     match (method.as_str(), r) {
-        ("GET", x) if x == format!("{API}/info") => respond(&mut out, 200, &info(false)),
+        ("GET", x) if x == format!("{API}/info") => respond(reader.get_mut(), 200, &info(false)),
         ("POST", x) if x == format!("{API}/register") => {
             // A peer answering our announcement.
             let v = json_body(&mut reader);
@@ -374,24 +392,79 @@ fn handle(drop: &Drop_, stream: TcpStream) -> std::io::Result<()> {
                     ls::remember(p);
                 }
             }
-            respond(&mut out, 200, &info(false));
+            respond(reader.get_mut(), 200, &info(false));
         }
         ("POST", x) if x == format!("{API}/prepare-upload") => {
             let body = json_body(&mut reader);
             let (code, v) = drop.prepare(&body);
-            respond(&mut out, code, &v);
+            respond(reader.get_mut(), code, &v);
         }
         ("POST", x) if x == format!("{API}/upload") => {
             let (code, v) = drop.upload(&q, len, &mut reader);
-            respond(&mut out, code, &v);
+            respond(reader.get_mut(), code, &v);
         }
         ("POST", x) if x == format!("{API}/cancel") => {
             *drop.session.lock().unwrap() = None;
-            respond(&mut out, 200, &Value::Null);
+            respond(reader.get_mut(), 200, &Value::Null);
         }
-        _ => respond(&mut out, 404, &json!({"message": "not found"})),
+        _ => respond(reader.get_mut(), 404, &json!({"message": "not found"})),
     }
-    Ok(())
+    reader.get_mut().flush()
+}
+
+// ---------- firewall ----------
+
+/// ufw drops what isn't allowed (CachyOS's default) and has no rule for our port: phones
+/// can't reach us. Returns the command that would open it, for the user to run.
+fn firewall_blocks() -> Option<String> {
+    let active = std::fs::read_to_string("/etc/ufw/ufw.conf").is_ok_and(|t| t.lines().any(|l| l.trim() == "ENABLED=yes"));
+    if !active {
+        return None;
+    }
+    let drops = std::fs::read_to_string("/etc/default/ufw").map(|t| t.lines().any(|l| l.trim() == "DEFAULT_INPUT_POLICY=\"DROP\"" || l.trim() == "DEFAULT_INPUT_POLICY=\"REJECT\"")).unwrap_or(false);
+    let rules = std::fs::read_to_string("/etc/ufw/user.rules").unwrap_or_default();
+    if !drops || rules.contains(&PORT.to_string()) {
+        return None;
+    }
+    Some(format!("sudo ufw allow from 192.168.0.0/16 to any port {PORT} && sudo ufw allow from 10.0.0.0/8 to any port {PORT}"))
+}
+
+// ---------- TLS ----------
+
+/// A self-signed certificate made once (openssl CLI) in the config dir; LocalSend peers
+/// accept any certificate and know us by its SHA-256, which becomes our fingerprint.
+fn tls_acceptor() -> Result<openssl::ssl::SslAcceptor, Box<dyn std::error::Error>> {
+    use openssl::ssl::{SslAcceptor, SslFiletype, SslMethod};
+    let dir = ls::config_dir();
+    let (cert, key) = (dir.join("drop-cert.pem"), dir.join("drop-key.pem"));
+    if !cert.exists() || !key.exists() {
+        std::fs::create_dir_all(&dir)?;
+        let ok = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650", "-subj", "/CN=LocalSend User", "-keyout"])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?
+            .success();
+        if !ok {
+            return Err("openssl req failed".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    let x509 = openssl::x509::X509::from_pem(&std::fs::read(&cert)?)?;
+    let fp: String = x509.digest(openssl::hash::MessageDigest::sha256())?.iter().map(|b| format!("{b:02x}")).collect();
+    ls::set_fingerprint(&fp);
+    let mut b = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())?;
+    b.set_private_key_file(&key, SslFiletype::PEM)?;
+    b.set_certificate_file(&cert, SslFiletype::PEM)?;
+    b.check_private_key()?;
+    Ok(b.build())
 }
 
 // ---------- discovery ----------
@@ -454,6 +527,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     listen_answers(answers.clone());
     let drop = Arc::new(Drop_ { session: Mutex::new(None), notifier: Notifier { conn }, answers, dir: downloads() });
     let listener = TcpListener::bind(("0.0.0.0", PORT))?;
+    let tls = match tls_acceptor() {
+        Ok(a) => Some(Arc::new(a)),
+        Err(e) => {
+            eprintln!("lumen-drop: no TLS ({e}); plain HTTP only");
+            None
+        }
+    };
     let me = fingerprint();
     match multicast_socket() {
         Ok(sock) => {
@@ -472,10 +552,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => eprintln!("lumen-drop: no multicast ({e}); reachable by address only"),
     }
     eprintln!("lumen-drop: “{}” on :{PORT}, saving to {}", alias(), drop.dir.display());
+    // Once per login: say so when the firewall keeps phones out.
+    if let Some(cmd) = firewall_blocks() {
+        eprintln!("lumen-drop: the firewall blocks port {PORT}; to receive run: {cmd}");
+        let seen = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join("lumen-drop-firewall-hint");
+        if !seen.exists() && ls::enabled() {
+            let _ = std::fs::write(&seen, "");
+            let d = drop.clone();
+            std::thread::spawn(move || {
+                let id = d.notifier.notify("AirDrop can't receive yet", &format!("The firewall blocks port {PORT}. In a terminal: {cmd}"), &["copy", "Copy Command"], 0);
+                if wait_answer(&d.answers, id, Duration::from_secs(600)).as_deref() == Some("copy") {
+                    let _ = std::process::Command::new("wl-copy").arg(&cmd).status();
+                }
+            });
+        }
+    }
     for stream in listener.incoming().flatten() {
         let d = drop.clone();
+        let tls = tls.clone();
         std::thread::spawn(move || {
-            let _ = handle(&d, stream);
+            let _ = accept(&d, tls.as_deref(), stream);
         });
     }
     Ok(())

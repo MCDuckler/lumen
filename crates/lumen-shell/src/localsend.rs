@@ -46,9 +46,40 @@ pub fn set_setting(key: &str, value: &str) {
     }
 }
 
+/// Who can send to us: settings `airdrop = off | on | until:<unix secs>` (macOS's
+/// "Everyone for 10 Minutes").
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Visibility {
+    Off,
+    Everyone,
+    /// Everyone, for this many more seconds.
+    For(u64),
+}
+
+pub fn visibility() -> Visibility {
+    match setting("airdrop").as_deref() {
+        Some("off") => Visibility::Off,
+        Some(v) if v.starts_with("until:") => {
+            let end: u64 = v[6..].parse().unwrap_or(0);
+            let now = now();
+            if end > now { Visibility::For(end - now) } else { Visibility::Off }
+        }
+        _ => Visibility::Everyone,
+    }
+}
+
+pub fn set_visibility(v: Visibility) {
+    let val = match v {
+        Visibility::Off => "off".to_string(),
+        Visibility::Everyone => "on".to_string(),
+        Visibility::For(secs) => format!("until:{}", now() + secs),
+    };
+    set_setting("airdrop", &val);
+}
+
 /// AirDrop receiving is on (the default).
 pub fn enabled() -> bool {
-    setting("airdrop").as_deref() != Some("off")
+    visibility() != Visibility::Off
 }
 
 fn random_hex(n: usize) -> String {
@@ -77,6 +108,20 @@ pub fn fingerprint() -> String {
     id
 }
 
+/// Our certificate's SHA-256 becomes the fingerprint (LocalSend over HTTPS), and turns
+/// `protocol` to https in what we announce.
+pub fn set_fingerprint(fp: &str) {
+    let _ = std::fs::create_dir_all(config_dir());
+    if fingerprint() != fp {
+        let _ = std::fs::write(config_dir().join("drop-id"), fp);
+    }
+}
+
+/// Whether we serve HTTPS (the receiver made its certificate).
+pub fn https() -> bool {
+    config_dir().join("drop-cert.pem").exists()
+}
+
 pub fn alias() -> String {
     setting("airdrop_name").filter(|s| !s.is_empty()).unwrap_or_else(|| {
         let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_string();
@@ -92,7 +137,7 @@ pub fn info(announce: bool) -> Value {
         "deviceType": "desktop",
         "fingerprint": fingerprint(),
         "port": PORT,
-        "protocol": "http",
+        "protocol": if https() { "https" } else { "http" },
         "download": false,
         "announce": announce,
         "announcement": announce,
@@ -188,7 +233,12 @@ pub fn peers() -> Vec<Peer> {
 
 /// Records a peer (lumen-drop: from announcements and /register).
 pub fn remember(peer: Peer) {
+    let mut peer = peer;
     let mut list = peers();
+    // A peer that spoke HTTPS before is not taken back to plain HTTP by an announcement.
+    if list.iter().any(|p| p.fingerprint == peer.fingerprint && p.https) {
+        peer.https = true;
+    }
     list.retain(|p| p.fingerprint != peer.fingerprint);
     list.push(peer);
     let v: Vec<Value> = list

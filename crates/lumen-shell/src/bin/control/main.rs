@@ -888,9 +888,15 @@ impl Widget for Control {
                     self.tile(c, x, y, w, on, hover, held, Glyph::Bt, "Bluetooth", sub, true);
                 }
                 Part::AirDrop => {
-                    let en = lumen_shell::localsend::enabled();
-                    let on = on_of(en);
-                    self.tile(c, x, y, w, on, hover, held, Glyph::AirDrop, "AirDrop", if en { "Everyone" } else { "Receiving Off" }, false);
+                    use lumen_shell::localsend::Visibility;
+                    let vis = lumen_shell::localsend::visibility();
+                    let sub = match vis {
+                        Visibility::Off => "Receiving Off".to_string(),
+                        Visibility::Everyone => "Everyone".to_string(),
+                        Visibility::For(s) => format!("Everyone · {} min", s.div_ceil(60)),
+                    };
+                    let on = on_of(vis != Visibility::Off);
+                    self.tile(c, x, y, w, on, hover, held, Glyph::AirDrop, "AirDrop", &sub, false);
                 }
                 Part::Focus => {
                     let on_ = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
@@ -1234,9 +1240,17 @@ impl Widget for Control {
             }
             Part::SoundIcon => run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             Part::AirDrop => {
-                let en = lumen_shell::localsend::enabled();
-                if !dry() {
-                    lumen_shell::localsend::set_setting("airdrop", if en { "off" } else { "on" });
+                // Off → Everyone for 10 Minutes → Everyone → Off.
+                use lumen_shell::localsend::{set_visibility, visibility, Visibility};
+                let next = match visibility() {
+                    Visibility::Off => Visibility::For(600),
+                    Visibility::For(_) => Visibility::Everyone,
+                    Visibility::Everyone => Visibility::Off,
+                };
+                if dry() {
+                    eprintln!("[dry] airdrop {next:?}");
+                } else {
+                    set_visibility(next);
                 }
             }
             Part::Focus => {
