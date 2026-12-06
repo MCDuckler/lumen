@@ -82,6 +82,15 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - HDMI monitor on the NVIDIA GPU.
 - Screen sharing (needs xdg-desktop-portal-wlr + session/install.sh).
 
+## Activities files
+- [ ] Type part of a file name: files listed with their folder; picture files show a preview pane on
+      the right (kind, size, date). Enter opens; Ctrl+Enter shows it in Files.
+
+## Dock music
+- [ ] While music plays (Spotify, the Desk): ▶ badge on its dock icon; right-click it shows the
+      track with Pause / Next.
+- [ ] Clicking the app in front with 2+ windows cycles them.
+
 ## Apps
 - [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
       "no GPU adapter can draw this window", send me the log; `WGPU_BACKEND=gl serein` works meanwhile.

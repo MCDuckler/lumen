@@ -20,7 +20,11 @@ use smithay_client_toolkit::{
 };
 
 /// Widest (with results); the empty field is narrower.
-const W: u32 = 680;
+const W: u32 = 1010;
+/// The results list's width; a file's preview pane opens to its right.
+const LIST_W: f32 = 676.0;
+const PANE_W: f32 = 320.0;
+const PANE_MIN_H: f32 = 380.0;
 const PILL_W: f32 = 440.0;
 const FIELD: f32 = 44.0;
 const ROW: f32 = 44.0;
@@ -56,6 +60,10 @@ struct Launcher {
     panel: (f32, f32, f32, f32, f32),
     /// File names in the user folders (a fresher list arrives from a thread).
     files: Vec<lumen_shell::files::Entry>,
+    /// Preview pictures by file (None: none to be had), made on threads.
+    previews: HashMap<std::path::PathBuf, Option<Pixmap>>,
+    thumbs_pending: usize,
+    thumbs: (std::sync::mpsc::Sender<(std::path::PathBuf, Option<Pixmap>)>, std::sync::mpsc::Receiver<(std::path::PathBuf, Option<Pixmap>)>),
     fresh_files: std::sync::mpsc::Receiver<Vec<lumen_shell::files::Entry>>,
 }
 
@@ -114,10 +122,57 @@ impl Launcher {
         self.hits.len().min(MAX_ROWS)
     }
 
+    /// The selected file, when the preview pane shows.
+    fn previewed(&self) -> Option<&lumen_shell::files::Entry> {
+        match self.hits.get(self.selected) {
+            Some(Hit::File(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The preview picture for `f`, asked for on a thread the first time.
+    fn preview(&mut self, f: &lumen_shell::files::Entry) -> Option<Pixmap> {
+        if let Some(p) = self.previews.get(&f.path) {
+            return p.clone();
+        }
+        self.previews.insert(f.path.clone(), None);
+        if f.dir {
+            return None;
+        }
+        let (path, tx) = (f.path.clone(), self.thumbs.0.clone());
+        self.thumbs_pending += 1;
+        std::thread::spawn(move || {
+            let small = std::fs::metadata(&path).map(|m| m.len() < 60 << 20).unwrap_or(false);
+            let pm = small
+                .then(|| image::open(&path).ok())
+                .flatten()
+                .map(|img| img.thumbnail(560, 560).to_rgba8())
+                .and_then(|img| {
+                    let (w, h) = img.dimensions();
+                    let mut pm = Pixmap::new(w, h)?;
+                    for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
+                        let a = s[3] as u32;
+                        d[0] = (s[0] as u32 * a / 255) as u8;
+                        d[1] = (s[1] as u32 * a / 255) as u8;
+                        d[2] = (s[2] as u32 * a / 255) as u8;
+                        d[3] = s[3];
+                    }
+                    Some(pm)
+                });
+            let _ = tx.send((path, pm));
+        });
+        None
+    }
+
     /// Height of the panel when settled.
     fn target_h(&self) -> f32 {
         let rows = self.rows();
-        FIELD + if rows > 0 { 6.0 + rows as f32 * ROW + 8.0 } else { 0.0 }
+        let h = FIELD + if rows > 0 { 6.0 + rows as f32 * ROW + 8.0 } else { 0.0 };
+        if self.previewed().is_some() {
+            h.max(PANE_MIN_H)
+        } else {
+            h
+        }
     }
 }
 
@@ -275,9 +330,19 @@ impl Widget for Launcher {
 
     fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, sw: u32, _h: u32) {
         self.springs.frame();
+        while let Ok((p, pm)) = self.thumbs.1.try_recv() {
+            self.previews.insert(p, pm);
+            self.thumbs_pending = self.thumbs_pending.saturating_sub(1);
+        }
         // Appear: 0 = nothing, 1 = in place (with the springs' little overshoot).
         let k = self.springs.get(S_APPEAR, if self.leaving { 0.0 } else { 1.0 }).max(0.0);
-        let want_w = if self.query.is_empty() { PILL_W } else { W as f32 - 4.0 };
+        let want_w = if self.query.is_empty() {
+            PILL_W
+        } else if self.previewed().is_some() {
+            LIST_W + PANE_W
+        } else {
+            LIST_W
+        };
         let pw = self.springs.get(S_WIDTH, want_w);
         let ph = self.springs.get(S_HEIGHT, self.target_h());
         // A droplet that swells into the pill: first round, then stretching out.
@@ -338,7 +403,8 @@ impl Widget for Launcher {
         let target = top + self.selected as f32 * ROW;
         let sy = self.springs.get(S_SELECT, target);
         let m = ((sy - target).abs() / ROW).clamp(0.0, 1.0);
-        let (hx, hy, hw, hh) = (x + 7.0 + 3.0 * m, sy - 5.0 * m, w - 14.0 - 6.0 * m, ROW + 10.0 * m);
+        let lw = w.min(LIST_W);
+        let (hx, hy, hw, hh) = (x + 7.0 + 3.0 * m, sy - 5.0 * m, lw - 14.0 - 6.0 * m, ROW + 10.0 * m);
         if hy + hh <= bottom + 1.0 {
             c.rounded_rect(hx, hy, hw, hh, 12.0, [0.2, 0.5, 1.0, 0.85 * a]);
             c.glass_rim(hx, hy, hw, hh, 12.0, 0.55 * a);
@@ -380,10 +446,67 @@ impl Widget for Launcher {
                 // The name, and where it is under it (home as ~).
                 let home = std::env::var("HOME").unwrap_or_default();
                 let at = f.path.parent().map(|p| p.display().to_string().replacen(&home, "~", 1)).unwrap_or_default();
+                let label = fit(font, &label, 15.0, lw - 80.0);
+                let at = fit(&self.font, &at, 11.5, lw - 80.0);
                 c.text(font, &label, x + 60.0, ry + ROW / 2.0 - 1.0, 15.0, [1.0, 1.0, 1.0, 0.96 * ra]);
                 c.text(&self.font, &at, x + 60.0, ry + ROW / 2.0 + 14.0, 11.5, [1.0, 1.0, 1.0, 0.55 * ra]);
             } else {
+                let label = fit(font, &label, 16.0, lw - 80.0);
                 c.text(font, &label, x + 60.0, ry + ROW / 2.0 + 6.0, 16.0, [1.0, 1.0, 1.0, 0.96 * ra]);
+            }
+        }
+        // Spotlight's preview pane for a file: the picture (or its icon) and what it is.
+        let pane_w = w - LIST_W;
+        if let (Some(f), true) = (self.previewed().cloned(), pane_w > 40.0) {
+            let pa = a * ((pane_w - 40.0) / (PANE_W - 40.0)).clamp(0.0, 1.0);
+            let px0 = x + LIST_W;
+            c.rounded_rect(px0, FIELD + 12.0, 1.0, (bottom - FIELD - 24.0).max(0.0), 0.5, [1.0, 1.0, 1.0, 0.12 * pa]);
+            let cx = px0 + pane_w / 2.0;
+            let box_ = (PANE_W - 60.0).min(pane_w - 30.0).max(0.0);
+            let top_y = FIELD + 22.0;
+            match self.preview(&f) {
+                Some(img) => {
+                    // Fitted into the box, with rounded corners' worth of rim.
+                    let k = box_ / img.width().max(img.height()) as f32;
+                    let (iw, ih) = (img.width() as f32 * k, img.height() as f32 * k);
+                    let (ix, iy) = (cx - iw / 2.0, top_y + (box_ * 0.75 - ih).max(0.0) / 2.0);
+                    c.image(&img, ix, iy, iw.max(ih), pa);
+                    c.glass_rim(ix, iy, iw, ih, 6.0, 0.5 * pa);
+                }
+                None => {
+                    let name = lumen_shell::files::icon_name(&f);
+                    let key = format!("file:{name}");
+                    let icon = self
+                        .icons
+                        .entry(key)
+                        .or_insert_with(|| ["Adwaita", "hicolor"].iter().find_map(|t| freedesktop_icons::lookup(name).with_size(64).with_theme(t).find()).and_then(|p| load_icon(&p, 64)))
+                        .clone();
+                    if let Some(img) = icon {
+                        c.image(&img, cx - 48.0, top_y + 30.0, 96.0, pa);
+                    }
+                }
+            }
+            let mut ty = top_y + box_ * 0.75 + 26.0;
+            let title = fit(&self.bold, &f.name, 15.0, pane_w - 32.0);
+            let tw = self.bold.width(&title, 15.0);
+            c.text(&self.bold, &title, cx - tw / 2.0, ty, 15.0, [1.0, 1.0, 1.0, 0.96 * pa]);
+            ty += 22.0;
+            let meta = std::fs::metadata(&f.path).ok();
+            let mut lines = vec![kind(&f)];
+            if let Some(m) = &meta {
+                if !f.dir {
+                    lines.push(human_size(m.len()));
+                }
+                if let Ok(t) = m.modified() {
+                    let t: chrono::DateTime<chrono::Local> = t.into();
+                    lines.push(format!("Modified {}", t.format("%-d %b %Y, %H:%M")));
+                }
+            }
+            for l in lines {
+                let l = fit(&self.font, &l, 12.5, pane_w - 32.0);
+                let lw2 = self.font.width(&l, 12.5);
+                c.text(&self.font, &l, cx - lw2 / 2.0, ty, 12.5, [1.0, 1.0, 1.0, 0.6 * pa]);
+                ty += 18.0;
             }
         }
     }
@@ -402,6 +525,23 @@ impl Widget for Launcher {
                 }
             }
             Keysym::Return | Keysym::KP_Enter => {
+                // Ctrl+Return: show the file in Files instead of opening it (Spotlight's ⌘↩).
+                if mods.ctrl || mods.logo {
+                    if let Some(f) = self.previewed() {
+                        let uri = format!("file://{}", f.path.display());
+                        if let Ok(conn) = zbus::blocking::Connection::session() {
+                            let _ = conn.call_method(
+                                Some("org.freedesktop.FileManager1"),
+                                "/org/freedesktop/FileManager1",
+                                Some("org.freedesktop.FileManager1"),
+                                "ShowItems",
+                                &(vec![uri], ""),
+                            );
+                        }
+                        ctl.exit();
+                        return false;
+                    }
+                }
                 self.activate(ctl);
                 false
             }
@@ -437,8 +577,13 @@ impl Widget for Launcher {
         }
     }
 
-    fn click(&mut self, _x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
+    fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
         let top = FIELD + 6.0;
+        // The preview pane: a click opens the file too.
+        if (x as f32) > self.panel.0 + LIST_W && self.previewed().is_some() && (y as f32) >= top {
+            self.activate(ctl);
+            return;
+        }
         if (y as f32) >= top {
             let i = ((y as f32 - top) / ROW) as usize;
             if i < self.rows() {
@@ -449,10 +594,12 @@ impl Widget for Launcher {
     }
 
     fn animating(&self) -> bool {
-        self.springs.moving()
+        // A preview on its way: keep drawing (it lands within a few frames).
+        self.springs.moving() || self.thumbs_pending > 0
     }
 
     fn tick(&mut self) -> bool {
+
         if let Ok(f) = self.fresh_files.try_recv() {
             self.files = f;
             if !self.query.is_empty() {
@@ -526,6 +673,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         test_query: std::env::var("LUMEN_TEST_QUERY").ok(),
         panel: (0.0, 0.0, 0.0, 0.0, 0.0),
         files,
+        previews: HashMap::new(),
+        thumbs_pending: 0,
+        thumbs: std::sync::mpsc::channel(),
         fresh_files,
     };
     // `--overview` (from the compositor) changes nothing here; any other argument is a query
@@ -560,5 +710,52 @@ mod tests {
         assert!(score("gnome calculator", "calc").is_some());
         assert!(score("terminal", "trm").is_some());
         assert!(score("terminal", "xyz").is_none());
+    }
+}
+
+/// `text` cut to `max` px wide at `size`, with an ellipsis.
+fn fit(font: &Font, text: &str, size: f32, max: f32) -> String {
+    if font.width(text, size) <= max {
+        return text.to_string();
+    }
+    let mut t: String = text.to_string();
+    while !t.is_empty() && font.width(&format!("{t}…"), size) > max {
+        t.pop();
+    }
+    format!("{t}…")
+}
+
+/// What a file is, the way Finder words it.
+fn kind(f: &lumen_shell::files::Entry) -> String {
+    if f.dir {
+        return "Folder".into();
+    }
+    let ext = f.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "JPEG image".into(),
+        "png" => "PNG image".into(),
+        "arw" => "Sony RAW image".into(),
+        "pdf" => "PDF document".into(),
+        "txt" | "md" => "Plain text".into(),
+        "mp3" => "MP3 audio".into(),
+        "flac" => "FLAC audio".into(),
+        "wav" => "WAV audio".into(),
+        "mp4" | "mov" | "mkv" => "Video".into(),
+        "zip" => "ZIP archive".into(),
+        "" => "Document".into(),
+        e => format!("{} file", e.to_uppercase()),
+    }
+}
+
+fn human_size(b: u64) -> String {
+    let b = b as f64;
+    if b < 1000.0 {
+        format!("{b} bytes")
+    } else if b < 1e6 {
+        format!("{:.0} KB", b / 1e3)
+    } else if b < 1e9 {
+        format!("{:.1} MB", b / 1e6)
+    } else {
+        format!("{:.2} GB", b / 1e9)
     }
 }
