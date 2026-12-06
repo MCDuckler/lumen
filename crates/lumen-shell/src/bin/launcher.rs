@@ -38,6 +38,7 @@ const S_HEIGHT: u64 = 12;
 enum Hit {
     App(App),
     Calc(String),
+    File(lumen_shell::files::Entry),
 }
 
 struct Launcher {
@@ -53,6 +54,9 @@ struct Launcher {
     test_query: Option<String>,
     /// The panel as last drawn (x, y, w, h, radius): glass and input follow it.
     panel: (f32, f32, f32, f32, f32),
+    /// File names in the user folders (a fresher list arrives from a thread).
+    files: Vec<lumen_shell::files::Entry>,
+    fresh_files: std::sync::mpsc::Receiver<Vec<lumen_shell::files::Entry>>,
 }
 
 impl Launcher {
@@ -68,8 +72,19 @@ impl Launcher {
         }
         let mut scored: Vec<(i32, &App)> = self.all.iter().filter_map(|a| score(&a.name.to_lowercase(), &q).map(|s| (s, a))).collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-        for (_, a) in scored.into_iter().take(MAX_ROWS - self.hits.len()) {
+        // Apps first, then files (at least three rows for them when there are any).
+        let file_hits = lumen_shell::files::search(&self.files, &q, MAX_ROWS);
+        // Letters scattered through an app's name lose to files that really match.
+        if !file_hits.is_empty() {
+            scored.retain(|(sc, _)| *sc > 100);
+        }
+        let room = MAX_ROWS - self.hits.len();
+        let apps_n = if file_hits.is_empty() { room } else { room.saturating_sub(file_hits.len().min(3)) };
+        for (_, a) in scored.into_iter().take(apps_n) {
             self.hits.push(Hit::App(a.clone()));
+        }
+        for f in file_hits.into_iter().take(MAX_ROWS - self.hits.len()) {
+            self.hits.push(Hit::File(f.clone()));
         }
     }
 
@@ -86,6 +101,9 @@ impl Launcher {
             Some(Hit::Calc(v)) => {
                 // Copy the result, like Spotlight.
                 let _ = std::process::Command::new("wl-copy").arg(v).spawn();
+            }
+            Some(Hit::File(f)) => {
+                let _ = std::process::Command::new("xdg-open").arg(&f.path).spawn();
             }
             None => return,
         }
@@ -338,6 +356,18 @@ impl Widget for Launcher {
                     (app.name.clone(), self.icon(&app))
                 }
                 Hit::Calc(v) => (format!("= {v}"), None),
+                Hit::File(f) => {
+                    let key = format!("file:{}", lumen_shell::files::icon_name(f));
+                    let name = lumen_shell::files::icon_name(f);
+                    let img = self
+                        .icons
+                        .entry(key)
+                        .or_insert_with(|| {
+                            ["Adwaita", "hicolor"].iter().find_map(|t| freedesktop_icons::lookup(name).with_size(64).with_theme(t).find()).and_then(|p| load_icon(&p, 64))
+                        })
+                        .clone();
+                    (f.name.clone(), img)
+                }
             };
             if let Some(img) = &icon {
                 c.image(img, x + 18.0, ry + 7.0, 30.0, ra);
@@ -346,7 +376,15 @@ impl Widget for Launcher {
                 c.text(&self.bold, "=", x + 27.0, ry + 29.0, 20.0, [1.0, 1.0, 1.0, ra]);
             }
             let font = if matches!(self.hits[i], Hit::Calc(_)) { &self.bold } else { &self.font };
-            c.text(font, &label, x + 60.0, ry + ROW / 2.0 + 6.0, 16.0, [1.0, 1.0, 1.0, 0.96 * ra]);
+            if let Hit::File(f) = &self.hits[i] {
+                // The name, and where it is under it (home as ~).
+                let home = std::env::var("HOME").unwrap_or_default();
+                let at = f.path.parent().map(|p| p.display().to_string().replacen(&home, "~", 1)).unwrap_or_default();
+                c.text(font, &label, x + 60.0, ry + ROW / 2.0 - 1.0, 15.0, [1.0, 1.0, 1.0, 0.96 * ra]);
+                c.text(&self.font, &at, x + 60.0, ry + ROW / 2.0 + 14.0, 11.5, [1.0, 1.0, 1.0, 0.55 * ra]);
+            } else {
+                c.text(font, &label, x + 60.0, ry + ROW / 2.0 + 6.0, 16.0, [1.0, 1.0, 1.0, 0.96 * ra]);
+            }
         }
     }
 
@@ -415,6 +453,15 @@ impl Widget for Launcher {
     }
 
     fn tick(&mut self) -> bool {
+        if let Ok(f) = self.fresh_files.try_recv() {
+            self.files = f;
+            if !self.query.is_empty() {
+                let sel = self.selected;
+                self.refresh();
+                self.selected = sel.min(self.rows().saturating_sub(1));
+                return true;
+            }
+        }
         // Tests: LUMEN_TEST_QUERY is "typed" a second after opening.
         if let Some(q) = self.test_query.take() {
             self.query = q;
@@ -459,8 +506,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     springs.snap(S_APPEAR, 0.0);
     springs.snap(S_WIDTH, PILL_W);
     springs.snap(S_HEIGHT, FIELD);
-    let mut launcher =
-        Launcher { all, query: String::new(), hits: Vec::new(), selected: 0, icons: HashMap::new(), font, bold, springs, leaving: false, test_query: std::env::var("LUMEN_TEST_QUERY").ok(), panel: (0.0, 0.0, 0.0, 0.0, 0.0) };
+    let (files, stale) = lumen_shell::files::cached();
+    let (tx, fresh_files) = std::sync::mpsc::channel();
+    if stale {
+        std::thread::spawn(move || {
+            let _ = tx.send(lumen_shell::files::build());
+        });
+    }
+    let mut launcher = Launcher {
+        all,
+        query: String::new(),
+        hits: Vec::new(),
+        selected: 0,
+        icons: HashMap::new(),
+        font,
+        bold,
+        springs,
+        leaving: false,
+        test_query: std::env::var("LUMEN_TEST_QUERY").ok(),
+        panel: (0.0, 0.0, 0.0, 0.0, 0.0),
+        files,
+        fresh_files,
+    };
     // `--overview` (from the compositor) changes nothing here; any other argument is a query
     // to start with (tests).
     if let Some(q) = std::env::args().skip(1).find(|a| a != "--overview") {

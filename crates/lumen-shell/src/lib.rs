@@ -5,6 +5,7 @@ pub mod layer;
 pub mod localsend;
 pub mod liquid;
 pub mod menubar;
+pub mod files;
 pub mod history;
 pub mod mpris;
 pub mod single;
