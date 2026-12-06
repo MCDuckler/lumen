@@ -42,6 +42,9 @@ use crate::{render::Pipeline, CalloopData, Lumen};
 
 struct Head {
     crtc: crtc::Handle,
+    conn: connector::Handle,
+    /// The wl_output global, removed when the display is unplugged.
+    global: smithay::reexports::wayland_server::backend::GlobalId,
     output: Output,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Option<smithay::desktop::utils::OutputPresentationFeedback>>,
     pipeline: Pipeline,
@@ -62,6 +65,11 @@ struct Udev {
     stats: Option<(std::time::Instant, u32, f64)>,
     /// The white point the gamma ramps are set to (None: not set since the session started).
     gamma_kelvin: Option<u32>,
+    allocator: GbmAllocator<DrmDeviceFd>,
+    render_formats: smithay::backend::allocator::format::FormatSet,
+    /// The scale given on the command line (the built-in panel's).
+    scale: f64,
+    display_handle: smithay::reexports::wayland_server::DisplayHandle,
 }
 
 impl Drop for Udev {
@@ -154,6 +162,117 @@ impl Udev {
     }
 
     /// One frame on every output; a frame where only the pointer moved is cheap.
+    /// Drives every connected display that has no head yet, and drops heads whose display
+    /// went away; then lays the outputs out left to right (the built-in panel first).
+    fn rescan(&mut self, state: &mut Lumen) {
+        let Ok(res) = self.drm.resource_handles() else { return };
+        // Unplugged: forget the head (its swapchain and CRTC go with it).
+        let mut removed = false;
+        self.heads.retain(|h| {
+            let connected = self.drm.get_connector(h.conn, true).is_ok_and(|i| i.state() == connector::State::Connected);
+            if !connected {
+                tracing::info!("{}: unplugged", h.output.name());
+                state.space.unmap_output(&h.output);
+                self.display_handle.remove_global::<Lumen>(h.global.clone());
+                removed = true;
+            }
+            connected
+        });
+        let mut added = false;
+        for &conn in res.connectors() {
+            if self.heads.iter().any(|h| h.conn == conn) {
+                continue;
+            }
+            let Ok(info) = self.drm.get_connector(conn, true) else { continue };
+            if info.state() != connector::State::Connected {
+                continue;
+            }
+            added |= self.add_connector(&res, conn, &info);
+        }
+        if added || removed {
+            self.layout(state);
+            state.needs_redraw = true;
+            state.queue_redraw();
+        }
+    }
+
+    /// Outputs side by side, the built-in panel (eDP) first; windows left outside every output
+    /// move onto the first.
+    fn layout(&mut self, state: &mut Lumen) {
+        self.heads.sort_by_key(|h| !h.output.name().starts_with("eDP"));
+        let mut x = 0;
+        for h in &self.heads {
+            let (Some(mode), scale) = (h.output.current_mode(), h.output.current_scale().fractional_scale()) else { continue };
+            h.output.change_current_state(None, None, None, Some((x, 0).into()));
+            state.space.map_output(&h.output, (x, 0));
+            x += (mode.size.w as f64 / scale).round() as i32;
+        }
+        let Some(first) = self.heads.first().and_then(|h| state.space.output_geometry(&h.output)) else { return };
+        let outputs: Vec<_> = self.heads.iter().filter_map(|h| state.space.output_geometry(&h.output)).collect();
+        let lost: Vec<_> = state
+            .space
+            .elements()
+            .filter(|w| state.space.element_location(w).is_some_and(|loc| !outputs.iter().any(|o| o.contains(loc + smithay::utils::Point::from((40, 20))))))
+            .cloned()
+            .collect();
+        for w in lost {
+            state.space.map_element(w, first.loc + smithay::utils::Point::from((60, 60)), false);
+        }
+    }
+
+    /// A head for one connected display: preferred mode, a free CRTC, a swapchain.
+    fn add_connector(&mut self, res: &smithay::reexports::drm::control::ResourceHandles, conn: connector::Handle, info: &connector::Info) -> bool {
+        let used: Vec<crtc::Handle> = self.heads.iter().map(|h| h.crtc).collect();
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        let crtc = info
+            .encoders()
+            .iter()
+            .filter_map(|e| self.drm.get_encoder(*e).ok())
+            .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
+            .find(|c| !used.contains(c));
+        let Some(crtc) = crtc else {
+            tracing::warn!("{name}: no free CRTC");
+            return false;
+        };
+        let Some(&mode) = info.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).or_else(|| info.modes().first()) else {
+            return false;
+        };
+        let drm_surface = match self.drm.create_surface(crtc, mode, &[conn]) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{name}: {e}");
+                return false;
+            }
+        };
+        let surface = match GbmBufferedSurface::new(drm_surface, self.allocator.clone(), &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.render_formats.iter().copied()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{name}: swapchain: {e}");
+                return false;
+            }
+        };
+        let (w, h) = mode.size();
+        let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+        // The built-in panel uses the given scale; external displays by their pixel density
+        // (about 110 px per inch looks right at 1).
+        let scale = if name.starts_with("eDP") {
+            self.scale
+        } else if mm_w > 0 {
+            let ppi = w as f64 / (mm_w as f64 / 25.4);
+            ((ppi / 110.0) * 4.0).round().clamp(4.0, 12.0) / 4.0
+        } else {
+            1.0
+        };
+        let output = Output::new(name.clone(), PhysicalProperties { size: (mm_w as i32, mm_h as i32).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model: name.clone() });
+        let out_mode = Mode { size: (w as i32, h as i32).into(), refresh: mode.vrefresh() as i32 * 1000 };
+        let global = output.create_global::<Lumen>(&self.display_handle);
+        output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
+        output.set_preferred(out_mode);
+        tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
+        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false });
+        true
+    }
+
     /// Night Shift: sets every head's gamma ramps to the wanted white point when it changed.
     fn apply_gamma(&mut self, state: &Lumen) {
         let want = state.settings.current.white_kelvin();
@@ -286,7 +405,7 @@ pub fn init(
 
     let fd = session.open(&gpu, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-    let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
+    let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
     let gbm = GbmDevice::new(fd)?;
     let egl = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&egl)?;
@@ -295,93 +414,35 @@ pub fn init(
     let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
 
-    // One head per connected connector, side by side.
-    let res = drm.resource_handles()?;
-    let mut used: Vec<crtc::Handle> = Vec::new();
-    let mut heads = Vec::new();
-    let mut x = 0;
-    for &conn in res.connectors() {
-        let info = drm.get_connector(conn, true)?;
-        if info.state() != connector::State::Connected {
-            continue;
-        }
-        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
-        let crtc = info
-            .encoders()
-            .iter()
-            .filter_map(|e| drm.get_encoder(*e).ok())
-            .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
-            .find(|c| !used.contains(c));
-        let Some(crtc) = crtc else {
-            tracing::warn!("{name}: no free CRTC");
-            continue;
-        };
-        let Some(&mode) = info
-            .modes()
-            .iter()
-            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| info.modes().first())
-        else {
-            continue;
-        };
-        let drm_surface = match drm.create_surface(crtc, mode, &[conn]) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("{name}: {e}");
-                continue;
-            }
-        };
-        let surface = match GbmBufferedSurface::new(
-            drm_surface,
-            allocator.clone(),
-            &[Fourcc::Xrgb8888, Fourcc::Argb8888],
-            render_formats.iter().copied(),
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("{name}: swapchain: {e}");
-                continue;
-            }
-        };
-        used.push(crtc);
-        let (w, h) = mode.size();
-        let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
-        let output = Output::new(
-            name.clone(),
-            PhysicalProperties {
-                size: (mm_w as i32, mm_h as i32).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Lumen".into(),
-                model: name.clone(),
-            },
-        );
-        let out_mode = Mode { size: (w as i32, h as i32).into(), refresh: mode.vrefresh() as i32 * 1000 };
-        output.create_global::<Lumen>(&display_handle);
-        output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((x, 0).into()));
-        output.set_preferred(out_mode);
-        state.space.map_output(&output, (x, 0));
-        x += (w as f64 / scale).round() as i32;
-        tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
-        heads.push(Head { crtc, output, surface, pipeline: Pipeline::default(), pending: false });
-    }
-    if heads.is_empty() {
-        return Err("no connected output on the primary GPU".into());
-    }
+    let heads: Vec<Head> = Vec::new();
 
     // Input.
     let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
     libinput.udev_assign_seat(&seat).map_err(|_| "libinput: could not assign seat")?;
     let input_backend = LibinputInputBackend::new(libinput.clone());
 
+    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, gamma_kelvin: None, allocator, render_formats, scale, display_handle: display_handle.clone(), stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
+    udev.borrow_mut().rescan(state);
+    if udev.borrow().heads.is_empty() {
+        return Err("no connected output on the primary GPU".into());
+    }
     // Start the pointer in the middle of the first output.
-    if let Some(g) = state.space.output_geometry(&heads[0].output) {
+    if let Some(g) = state.space.output_geometry(&udev.borrow().heads[0].output) {
         let pointer = state.seat.get_pointer().unwrap();
         let centre = (g.loc + g.size.downscale(2).to_point()).to_f64();
         pointer.set_location(centre);
     }
     state.draw_cursor = true;
-
-    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, gamma_kelvin: None, stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
+    // Displays plugged in or out (USB-C/DP on this GPU): look again.
+    {
+        let udev = udev.clone();
+        let backend = smithay::backend::udev::UdevBackend::new(&seat)?;
+        event_loop.handle().insert_source(backend, move |event, _, data: &mut CalloopData| {
+            if let smithay::backend::udev::UdevEvent::Changed { .. } = event {
+                udev.borrow_mut().rescan(&mut data.state);
+            }
+        })?;
+    }
     let handle = event_loop.handle();
 
     handle.insert_source(input_backend, |event, _, data: &mut CalloopData| {

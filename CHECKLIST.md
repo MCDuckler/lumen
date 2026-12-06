@@ -115,3 +115,7 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Timers: Pause Media 15 → menu bar shows stopwatch; Off cancels.
 - [ ] Power: Restart/Shut Down need a second click (don't actually confirm unless you mean it).
 - [ ] Lock button locks.
+
+## Displays (hotplug, refactored startup)
+- [ ] Lumen still starts on the built-in panel (output setup moved into `rescan`).
+- [ ] USB-C/DisplayPort monitor (Intel ports DP-1..4): plug in → it lights up to the right of the panel, windows can move there; unplug → its windows come back. (HDMI is on the NVIDIA GPU: not yet.)
