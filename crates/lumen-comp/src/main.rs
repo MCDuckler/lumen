@@ -1,6 +1,7 @@
 #![allow(irrefutable_let_patterns)]
 
 mod backend;
+mod record;
 mod glass;
 mod grabs;
 mod handlers;
@@ -257,6 +258,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     data.state.reload_settings(true);
+    // A recording flag left by a crash would show a stop button for nothing.
+    let _ = std::fs::remove_file(crate::record::flag());
+    // Recording: a frame at least 10 times a second (a still screen still records), and the
+    // menu bar's stop button (it takes the flag file away).
+    {
+        let every = std::time::Duration::from_millis(100);
+        event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(every), move |_, _, data| {
+            if data.state.recorder.is_some() {
+                if !crate::record::flag().exists() && data.state.recorder.as_ref().is_some_and(|r| r.started.elapsed().as_secs_f64() > 0.5) {
+                    data.state.toggle_recording();
+                } else {
+                    data.state.queue_redraw();
+                }
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(every)
+        })?;
+    }
+    if let Some(secs) = std::env::var("LUMEN_TEST_RECORD").ok().and_then(|v| v.parse::<f64>().ok()) {
+        // Tests: record from 1 s for `secs`.
+        event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, data| {
+            data.state.toggle_recording();
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        })?;
+        event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs_f64(1.0 + secs)), |_, _, data| {
+            data.state.toggle_recording();
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        })?;
+    }
     {
         let every = std::time::Duration::from_secs(1);
         event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(every), move |_, _, data| {

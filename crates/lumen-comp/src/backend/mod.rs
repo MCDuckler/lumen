@@ -202,7 +202,8 @@ pub fn after_render(
     flip180: bool,
 ) {
     let wants_copy = state.screencopy.wants(output).0;
-    if !state.capture_pending && !wants_copy {
+    let record = state.recorder.as_ref().is_some_and(|r| r.output == output.name() && r.due());
+    if !state.capture_pending && !wants_copy && !record {
         return;
     }
     let size = output.current_mode().map(|m| m.size).unwrap_or_default();
@@ -219,6 +220,11 @@ pub fn after_render(
     }
     if wants_copy {
         state.screencopy.serve(output, &img);
+    }
+    if record {
+        if let Some(r) = state.recorder.as_mut() {
+            r.frame(if state.capture_pending { img.clone() } else { std::mem::take(&mut img) });
+        }
     }
     if state.capture_pending {
         state.capture_pending = false;

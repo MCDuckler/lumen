@@ -34,11 +34,34 @@ enum Action {
     Swallow,
     Screenshot,
     ScreenshotRegion,
+    Record,
     Overview,
     CancelRegion,
 }
 
 impl Lumen {
+    /// Starts recording the output under the pointer, or stops the running recording.
+    pub fn toggle_recording(&mut self) {
+        if let Some(r) = self.recorder.take() {
+            r.stop();
+            let _ = std::fs::remove_file(crate::record::flag());
+            self.queue_redraw();
+            return;
+        }
+        let pos = self.seat.get_pointer().unwrap().current_location();
+        let output = self
+            .space
+            .outputs()
+            .find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos)))
+            .or_else(|| self.space.outputs().next())
+            .cloned();
+        if let Some(o) = output {
+            let size = o.current_mode().map(|m| m.size).unwrap_or_default();
+            self.recorder = crate::record::Recorder::start(o.name(), size.w as u32, size.h as u32);
+            self.queue_redraw();
+        }
+    }
+
     /// The region drag from `a` ended at `b`: capture that part of the screen.
     pub fn finish_region(&mut self, a: smithay::utils::Point<f64, smithay::utils::Logical>, b: smithay::utils::Point<f64, smithay::utils::Logical>) {
         self.region = None;
@@ -179,6 +202,9 @@ impl Lumen {
                         if mods.logo && mods.shift && latin == Some(0x34) {
                             return FilterResult::Intercept(Action::ScreenshotRegion);
                         }
+                        if mods.logo && mods.shift && latin == Some(0x35) {
+                            return FilterResult::Intercept(Action::Record);
+                        }
                         // Super as Cmd for the Edit shortcuts: sent to the app as Ctrl (+Shift in
                         // terminals) through the same path as the menu bar's Edit menu.
                         if mods.logo && !mods.ctrl && !mods.alt {
@@ -246,6 +272,7 @@ impl Lumen {
                     Some(Action::Screenshot) => {
                         self.capture_pending = true;
                     }
+                    Some(Action::Record) => self.toggle_recording(),
                     Some(Action::ScreenshotRegion) => {
                         self.region = Some(None);
                         // Clients lose the pointer while choosing.

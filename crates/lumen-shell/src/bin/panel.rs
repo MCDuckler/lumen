@@ -30,6 +30,9 @@ struct Panel {
     tray: lumen_shell::sni::Tray,
     tray_seen: u64,
     tray_x: Vec<(f32, f32, usize)>,
+    /// A screen recording runs: a stop button in the bar, and where it is.
+    recording: bool,
+    rec_x: (f32, f32),
 }
 
 /// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
@@ -176,6 +179,16 @@ impl Widget for Panel {
         if !items.is_empty() {
             rx -= 4.0;
         }
+        // Screen recording: macOS's stop button (a square in a circle).
+        self.rec_x = (0.0, 0.0);
+        if self.recording {
+            rx -= 26.0;
+            let (cx, cy) = (rx + 11.0, h as f32 / 2.0);
+            c.ring(cx, cy, 7.5, 1.6, fg);
+            c.rounded_rect(cx - 3.2, cy - 3.2, 6.4, 6.4, 1.2, fg);
+            self.rec_x = (rx - 2.0, rx + 24.0);
+            rx -= 4.0;
+        }
         if let Some((cap, charging)) = self.battery {
             rx -= 34.0;
             let (bx, by, bw, bh) = (rx, h as f32 / 2.0 - 6.0, 24.0, 12.0);
@@ -199,7 +212,12 @@ impl Widget for Panel {
     fn click(&mut self, x: f64, _y: f64, _shell: &ShellModel, _ctl: &Ctl) {
         lumen_shell::single::debug(&format!("panel: click at x={x:.0}"));
         let x = x as f32;
-        if let Some(&(x0, x1, i)) = self.tray_x.iter().find(|(a, b, _)| x >= *a && x <= *b) {
+        if self.recording && x >= self.rec_x.0 && x <= self.rec_x.1 {
+            // The compositor stops when the flag goes.
+            let flag = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join("lumen-recording");
+            let _ = std::fs::remove_file(flag);
+            self.recording = false;
+        } else if let Some(&(x0, x1, i)) = self.tray_x.iter().find(|(a, b, _)| x >= *a && x <= *b) {
             self.tray_click(i, (x0 + x1) / 2.0);
         } else if x >= self.cc.0 && x <= self.cc.1 {
             lumen_shell::single::spawn_sibling("lumen-control", &[]);
@@ -231,7 +249,9 @@ impl Widget for Panel {
     fn tick(&mut self) -> bool {
         let (c, b) = (clock(), battery());
         let tv = self.tray.version.load(std::sync::atomic::Ordering::Relaxed);
-        let changed = c != self.clock || b != self.battery || tv != self.tray_seen;
+        let rec = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join("lumen-recording").exists();
+        let changed = c != self.clock || b != self.battery || tv != self.tray_seen || rec != self.recording;
+        self.recording = rec;
         self.tray_seen = tv;
         self.clock = c;
         self.battery = b;
@@ -256,5 +276,5 @@ impl Panel {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let regular = Font::load("Geist").ok_or("no font for Geist")?;
     let bold = Font::load("Geist:bold").ok_or("no bold font")?;
-    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new() })
+    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0) })
 }

@@ -1396,6 +1396,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
+ "chrono",
  "image",
  "libc",
  "lumen-protocols",

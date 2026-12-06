@@ -93,6 +93,11 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Drag a file from Files onto a dock icon (e.g. a picture onto GIMP): the icon lights while
       over it, the app opens the file. RAW files onto Photoshopper (once installed) import.
 
+## Screen recording
+- [ ] Super+Shift+5 starts recording; a stop button (square in a circle) shows in the menu bar.
+      Click it: banner "Screen recording saved" (Show / Share); video in ~/Videos plays smoothly.
+- [ ] Log: does drawing stay smooth while recording (2560x1600 read back 30×/s)?
+
 ## Apps
 - [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
       "no GPU adapter can draw this window", send me the log; `WGPU_BACKEND=gl serein` works meanwhile.

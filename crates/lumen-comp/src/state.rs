@@ -91,6 +91,8 @@ pub struct Lumen {
     pub needs_redraw: bool,
     /// Only the pointer moved since the last frame (cheap frame: no scene, no glass).
     pub cursor_moved: bool,
+    /// A screen recording running (Super+Shift+5).
+    pub recorder: Option<crate::record::Recorder>,
     pub redraw_ping: Option<smithay::reexports::calloop::ping::Ping>,
     /// Ctrl+Alt+Fn asked for this VT; the udev backend switches.
     pub vt_request: Option<i32>,
@@ -206,6 +208,7 @@ impl Lumen {
             draw_cursor: false,
             needs_redraw: true,
             cursor_moved: false,
+            recorder: None,
             redraw_ping: None,
             vt_request: None,
             lock: Default::default(),
