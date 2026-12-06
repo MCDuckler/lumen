@@ -63,7 +63,7 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, sca
                 let size = backend.window_size();
                 {
                     let (renderer, mut framebuffer) = backend.bind().unwrap();
-                    if let Err(e) = pipeline.render_output(renderer, &mut framebuffer, state, &output) {
+                    if let Err(e) = pipeline.render_output(renderer, &mut framebuffer, state, &output, false) {
                         tracing::error!("render: {e}");
                     }
                     super::after_render(state, renderer, &framebuffer, &output, true);

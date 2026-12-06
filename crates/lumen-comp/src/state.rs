@@ -73,6 +73,7 @@ pub struct Lumen {
     /// animation, since the last profile line.
     pub commit_stats: Option<std::collections::HashMap<String, u32>>,
     pub anim_frames: u32,
+    pub cursor_frames: u32,
     /// The renderer's context, to take textures out of surface state (close animation).
     pub render_ctx: Option<smithay::backend::renderer::ContextId<smithay::backend::renderer::gles::GlesTexture>>,
     /// Windows that just closed, fading out.
@@ -88,6 +89,8 @@ pub struct Lumen {
     pub draw_cursor: bool,
     /// Set when something on screen changed; the udev backend renders only then.
     pub needs_redraw: bool,
+    /// Only the pointer moved since the last frame (cheap frame: no scene, no glass).
+    pub cursor_moved: bool,
     pub redraw_ping: Option<smithay::reexports::calloop::ping::Ping>,
     /// Ctrl+Alt+Fn asked for this VT; the udev backend switches.
     pub vt_request: Option<i32>,
@@ -194,6 +197,7 @@ impl Lumen {
             animating: Default::default(),
             commit_stats: std::env::var_os("LUMEN_PROFILE").map(|_| Default::default()),
             anim_frames: 0,
+            cursor_frames: 0,
             render_ctx: None,
             closing: Default::default(),
             mapped_count: 0,
@@ -201,6 +205,7 @@ impl Lumen {
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
             draw_cursor: false,
             needs_redraw: true,
+            cursor_moved: false,
             redraw_ping: None,
             vt_request: None,
             lock: Default::default(),

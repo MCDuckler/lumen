@@ -58,7 +58,29 @@ impl Lumen {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
-        self.queue_redraw();
+        // Pointer motion alone only moves the pointer: a cheap frame, unless the motion drags
+        // something or drives a compositor screen (overview, region, switcher, tiling preview).
+        let motion = matches!(event, InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. });
+        if motion {
+            self.cursor_moved = true;
+            if let Some(p) = &self.redraw_ping {
+                p.ping();
+            }
+        } else {
+            self.queue_redraw();
+        }
+        let before = (self.overview.is_some(), self.region.is_some(), self.switcher.is_some(), self.snap_preview.is_some());
+        self.process_input_event_inner(event);
+        if motion {
+            let pointer = self.seat.get_pointer().unwrap();
+            let after = (self.overview.is_some(), self.region.is_some(), self.switcher.is_some(), self.snap_preview.is_some());
+            if pointer.is_grabbed() || before != after || after.0 || after.1 || after.3 {
+                self.queue_redraw();
+            }
+        }
+    }
+
+    fn process_input_event_inner<I: InputBackend>(&mut self, event: InputEvent<I>) {
         self.last_activity = std::time::Instant::now();
         self.screen_off = false;
         match event {

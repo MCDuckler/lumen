@@ -70,7 +70,14 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
             let t0 = std::time::Instant::now();
             {
                 let mut fb = renderer.bind(&mut target).unwrap();
-                if let Err(e) = pipeline.render_output(&mut renderer, &mut fb, state, &output) {
+                // Tests: LUMEN_TEST_CURSOR_CACHE draws the pointer and, after 2 s, only cheap
+                // pointer frames (the scene as cached then).
+                let cache_test = std::env::var_os("LUMEN_TEST_CURSOR_CACHE").is_some();
+                if cache_test {
+                    state.draw_cursor = true;
+                }
+                let cheap = cache_test && t > 2.0;
+                if let Err(e) = pipeline.render_output(&mut renderer, &mut fb, state, &output, cheap) {
                     tracing::error!("render: {e}");
                 }
             }

@@ -86,7 +86,8 @@ impl Udev {
                     return;
                 }
             };
-            if let Err(e) = head.pipeline.render_output(&mut self.renderer, &mut fb, state, &head.output) {
+            let cursor_only = !state.needs_redraw && !state.animating.get();
+            if let Err(e) = head.pipeline.render_output(&mut self.renderer, &mut fb, state, &head.output, cursor_only) {
                 tracing::error!("render {}: {e}", head.output.name());
                 return;
             }
@@ -127,17 +128,32 @@ impl Udev {
             }
             state.needs_redraw = !self.blanked;
         }
-        if self.blanked || !(state.needs_redraw || state.animating.get()) || !self.active {
+        if self.blanked || !(state.needs_redraw || state.animating.get() || state.cursor_moved) || !self.active {
             return;
         }
-        state.needs_redraw = false;
+        self.render_all(state);
+    }
+
+    /// One frame on every output; a frame where only the pointer moved is cheap.
+    fn render_all(&mut self, state: &mut Lumen) {
+        // A head still waiting for its last flip draws at that vblank: keep the request.
+        if self.heads.iter().any(|h| h.pending) {
+            return;
+        }
+        let cheap = !state.needs_redraw && !state.animating.get();
         if state.animating.get() {
             state.anim_frames += 1;
+        }
+        if cheap {
+            state.cursor_frames += 1;
         }
         let t0 = std::time::Instant::now();
         for i in 0..self.heads.len() {
             self.render(state, i);
         }
+        // Cleared after all heads: render() reads them to choose the cheap path.
+        state.needs_redraw = false;
+        state.cursor_moved = false;
         self.count(state, t0);
     }
 
@@ -154,13 +170,15 @@ impl Udev {
                 top.sort_by(|a, b| b.1.cmp(&a.1));
                 let who: Vec<String> = top.iter().take(4).map(|(n, c)| format!("{n} {:.0}/s", *c as f64 / secs)).collect();
                 tracing::info!(
-                    "profile: {:.1} frames/s ({:.1} animating), {:.2} ms CPU per frame; commits: {}",
+                    "profile: {:.1} frames/s ({:.1} animating, {:.1} pointer only), {:.2} ms CPU per frame; commits: {}",
                     *frames as f64 / secs,
                     state.anim_frames as f64 / secs,
+                    state.cursor_frames as f64 / secs,
                     *ms / (*frames).max(1) as f64,
                     if who.is_empty() { "none".to_string() } else { who.join(", ") }
                 );
                 state.anim_frames = 0;
+                state.cursor_frames = 0;
                 *since = std::time::Instant::now();
                 *frames = 0;
                 *ms = 0.0;
@@ -197,16 +215,8 @@ impl Udev {
         head.pending = false;
         let output = head.output.clone();
         super::post_frame(state, &output);
-        if !self.blanked && (state.needs_redraw || state.animating.get()) {
-            state.needs_redraw = false;
-            if state.animating.get() {
-                state.anim_frames += 1;
-            }
-            let t0 = std::time::Instant::now();
-            for i in 0..self.heads.len() {
-                self.render(state, i);
-            }
-            self.count(state, t0);
+        if !self.blanked && (state.needs_redraw || state.animating.get() || state.cursor_moved) {
+            self.render_all(state);
         }
     }
 }

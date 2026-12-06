@@ -82,6 +82,10 @@ pub struct Pipeline {
     /// When backdrop brightness was last measured for glass clients.
     luma_at: Option<std::time::Instant>,
     wblur_key: Option<(u64, Vec<(smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter)>, usize, f32)>,
+    /// The last frame without the pointer: when only the pointer moved, this is copied out and
+    /// the pointer drawn on it (no scene, no glass).
+    scene_cache: Option<GlesTexture>,
+    scene_cache_ok: bool,
     /// Theme pointers by name: texture, hotspot (px), for scale.
     cursors: std::collections::HashMap<String, Option<(GlesTexture, (i32, i32), f64)>>,
 }
@@ -120,6 +124,8 @@ impl Pipeline {
         };
         self.blur_key = None;
         self.wblur_key = None;
+        self.scene_cache = None;
+        self.scene_cache_ok = false;
         self.wscene = Some(make(renderer, size.w, size.h)?);
         self.wdown.clear();
         self.wup.clear();
@@ -254,6 +260,7 @@ impl Pipeline {
         target: &mut <GlesRenderer as smithay::backend::renderer::RendererSuper>::Framebuffer<'b>,
         state: &Lumen,
         output: &Output,
+        cursor_only: bool,
     ) -> Result<(), GlesError> {
         let Some(mode) = output.current_mode() else {
             return Ok(());
@@ -263,6 +270,22 @@ impl Pipeline {
         let scale = output.current_scale().fractional_scale();
         let passes = state.config.blur_passes.clamp(1, 6);
         self.ensure_targets(renderer, size, passes)?;
+        let full_px = Rectangle::<i32, Physical>::from_size(size);
+        // Only the pointer moved: last frame's picture, the pointer on top.
+        if cursor_only && self.scene_cache_ok && state.draw_cursor {
+            if let Some(cache) = self.scene_cache.as_mut() {
+                use smithay::backend::renderer::{Blit, TextureFilter};
+                let cfb = renderer.bind(cache)?;
+                renderer.blit(&cfb, target, full_px, full_px, TextureFilter::Nearest)?;
+                drop(cfb);
+                let pointer = self.pointer(renderer, state, output, scale);
+                let mut frame = renderer.render(target, size, transform)?;
+                draw_pointer(&mut frame, pointer, scale)?;
+                let _ = frame.finish()?;
+                return Ok(());
+            }
+        }
+        self.scene_cache_ok = false;
         let wallpaper = self.wallpaper(renderer, state);
 
         // Windows that just closed: copy their last picture into textures of our own before
@@ -551,6 +574,24 @@ impl Pipeline {
                 }
             }
         }
+        if !state.draw_cursor || state.capture_pending {
+            draw_pointer(&mut frame, pointer, scale)?;
+            let _ = frame.finish()?;
+            return Ok(());
+        }
+        let _ = frame.finish()?;
+        // Keep this frame without the pointer for frames where only the pointer moves.
+        {
+            use smithay::backend::renderer::{Blit, TextureFilter};
+            if self.scene_cache.is_none() {
+                self.scene_cache = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, Size::<i32, BufferCoord>::from((size.w, size.h))).ok();
+            }
+            if let Some(cache) = self.scene_cache.as_mut() {
+                let mut cfb = renderer.bind(cache)?;
+                self.scene_cache_ok = renderer.blit(&*target, &mut cfb, full_px, full_px, TextureFilter::Nearest).is_ok();
+            }
+        }
+        let mut frame = renderer.render(target, size, transform)?;
         draw_pointer(&mut frame, pointer, scale)?;
         let _ = frame.finish()?;
         Ok(())
