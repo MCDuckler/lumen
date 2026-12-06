@@ -31,12 +31,29 @@ impl CompositorHandler for Lumen {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
-        self.queue_redraw();
+        // A minimised window drawing (a video, a spinner) is not on screen: no frame for it.
+        let mut top = surface.clone();
+        while let Some(parent) = get_parent(&top) {
+            top = parent;
+        }
+        let hidden = self.minimized.iter().any(|(w, _)| {
+            use smithay::wayland::seat::WaylandFocus;
+            w.wl_surface().as_deref() == Some(&top)
+        });
+        if !hidden {
+            self.queue_redraw();
+        }
         super::lumen_shell::commit(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
+            }
+            if self.commit_stats.is_some() {
+                let name = self.profile_name(&root);
+                if let Some(m) = self.commit_stats.as_mut() {
+                    *m.entry(name).or_default() += 1;
+                }
             }
             if let Some(window) = self
                 .space

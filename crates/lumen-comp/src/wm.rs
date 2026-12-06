@@ -584,4 +584,22 @@ impl Lumen {
         let og = self.space.output_geometry(output)?.loc.to_f64();
         self.overview_slots(output).into_iter().rev().find(|(_, r)| r.contains(pos - og)).map(|(w, _)| w)
     }
+
+    /// A name for whoever owns `root` (profiling): the window's app_id, the layer's namespace.
+    pub fn profile_name(&self, root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) -> String {
+        use smithay::wayland::seat::WaylandFocus;
+        if let Some(t) = self.shell.toplevels.iter().find(|t| &t.surface == root) {
+            return if t.app_id.is_empty() { "window".into() } else { t.app_id.clone() };
+        }
+        if self.space.elements().any(|w| w.wl_surface().as_deref() == Some(root)) {
+            return "x11 window".into();
+        }
+        for o in self.space.outputs() {
+            let map = smithay::desktop::layer_map_for_output(o);
+            if let Some(l) = map.layer_for_surface(root, smithay::desktop::WindowSurfaceType::TOPLEVEL) {
+                return l.namespace().to_string();
+            }
+        }
+        "other".into()
+    }
 }

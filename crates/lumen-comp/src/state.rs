@@ -69,6 +69,10 @@ pub struct Lumen {
     pub x: crate::xwayland::XState,
     /// Set by the renderer while an animation runs: keep drawing frames.
     pub animating: std::cell::Cell<bool>,
+    /// LUMEN_PROFILE: commits per client ("app_id" or layer namespace) and frames drawn for an
+    /// animation, since the last profile line.
+    pub commit_stats: Option<std::collections::HashMap<String, u32>>,
+    pub anim_frames: u32,
     /// The renderer's context, to take textures out of surface state (close animation).
     pub render_ctx: Option<smithay::backend::renderer::ContextId<smithay::backend::renderer::gles::GlesTexture>>,
     /// Windows that just closed, fading out.
@@ -188,6 +192,8 @@ impl Lumen {
                 display: None,
             },
             animating: Default::default(),
+            commit_stats: std::env::var_os("LUMEN_PROFILE").map(|_| Default::default()),
+            anim_frames: 0,
             render_ctx: None,
             closing: Default::default(),
             mapped_count: 0,

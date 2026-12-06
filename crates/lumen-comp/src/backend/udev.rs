@@ -131,22 +131,36 @@ impl Udev {
             return;
         }
         state.needs_redraw = false;
+        if state.animating.get() {
+            state.anim_frames += 1;
+        }
         let t0 = std::time::Instant::now();
         for i in 0..self.heads.len() {
             self.render(state, i);
         }
-        self.count(t0);
+        self.count(state, t0);
     }
 
     /// LUMEN_PROFILE: how often we draw and what it costs on the CPU side, every 5 s (a still
     /// desktop should be near 1 frame/s: the clock).
-    fn count(&mut self, t0: std::time::Instant) {
+    fn count(&mut self, state: &mut Lumen, t0: std::time::Instant) {
         if let Some((since, frames, ms)) = &mut self.stats {
             *frames += 1;
             *ms += t0.elapsed().as_secs_f64() * 1000.0;
             if since.elapsed().as_secs_f64() >= 5.0 {
                 let secs = since.elapsed().as_secs_f64();
-                tracing::info!("profile: {:.1} frames/s, {:.2} ms CPU per frame", *frames as f64 / secs, *ms / (*frames).max(1) as f64);
+                // Who made us draw: animations, and the clients committing most.
+                let mut top: Vec<(String, u32)> = state.commit_stats.as_mut().map(|m| m.drain().collect()).unwrap_or_default();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                let who: Vec<String> = top.iter().take(4).map(|(n, c)| format!("{n} {:.0}/s", *c as f64 / secs)).collect();
+                tracing::info!(
+                    "profile: {:.1} frames/s ({:.1} animating), {:.2} ms CPU per frame; commits: {}",
+                    *frames as f64 / secs,
+                    state.anim_frames as f64 / secs,
+                    *ms / (*frames).max(1) as f64,
+                    if who.is_empty() { "none".to_string() } else { who.join(", ") }
+                );
+                state.anim_frames = 0;
                 *since = std::time::Instant::now();
                 *frames = 0;
                 *ms = 0.0;
@@ -185,11 +199,14 @@ impl Udev {
         super::post_frame(state, &output);
         if !self.blanked && (state.needs_redraw || state.animating.get()) {
             state.needs_redraw = false;
+            if state.animating.get() {
+                state.anim_frames += 1;
+            }
             let t0 = std::time::Instant::now();
             for i in 0..self.heads.len() {
                 self.render(state, i);
             }
-            self.count(t0);
+            self.count(state, t0);
         }
     }
 }
