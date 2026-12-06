@@ -44,7 +44,7 @@ Repo: ~/IdeaProjects/photo-edit (server/, web PWA, photoedit_tray.py). Lumen: ~/
       in the banner; done → [Show] opens Photoshopper at that folder.
 - [x] (`photoshopper --import FILE…`: own fingerprint = server's, chunked session API, done banner; untested against the live server) AirDrop (airdrop.md P1) received ARW/JPG → [Import to Photoshopper] action → POST the
       files to /api/import (same pipeline as browser uploads, dedupe included).
-- [ ] Drag ARW files onto the Photoshopper dock icon → import.
+- [x] Drag ARW files onto the Photoshopper dock icon → import.
 
 ### P4 Things flow out
 - [ ] Photoshopper "Share" (selection) → `lumen-share` with the rendered JPGs (export API
