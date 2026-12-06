@@ -222,7 +222,7 @@ impl Widget for Dock {
     }
 
     fn animating(&self) -> bool {
-        !self.bouncing.is_empty() || self.springs.moving() || self.pressed.is_some()
+        !self.bouncing.is_empty() || self.springs.moving()
     }
 
     fn press(&mut self, x: f64, y: f64, shell: &ShellModel) -> bool {
