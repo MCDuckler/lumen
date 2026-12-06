@@ -86,6 +86,7 @@ pub enum Act {
     Profile(&'static str),
     DarkMode,
     NightShift,
+    NightSchedule,
     /// Media / sleep / shut down timer: (kind, minutes; 0 cancels).
     Timer(&'static str, u32),
     Sleep,
@@ -173,6 +174,9 @@ pub struct Detail {
     pub drag: Option<(usize, f32)>,
     /// Joining a secured network: its name and the password typed so far.
     pub join: Option<(String, String)>,
+    /// A network or device being (dis)connected: its row title, since when, and the state it
+    /// had (done when that flips, or after 20 s).
+    pub busy: Option<(String, std::time::Instant, bool)>,
     /// A power action waiting for its second click.
     pub confirm: Option<(&'static str, std::time::Instant)>,
     /// The header switch's hover.
@@ -186,7 +190,7 @@ pub struct Detail {
 
 impl Detail {
     pub fn new(module: Module, from: (f32, f32, f32, f32)) -> Detail {
-        Detail { module, from, closing: false, hover: None, pressed: None, drag: None, join: None, confirm: None, rows: Vec::new(), scroll: 0.0, max_scroll: 0.0, tops: Vec::new() }
+        Detail { module, from, closing: false, hover: None, pressed: None, drag: None, join: None, busy: None, confirm: None, rows: Vec::new(), scroll: 0.0, max_scroll: 0.0, tops: Vec::new() }
     }
 }
 
@@ -279,9 +283,13 @@ impl Control {
             }
             Module::Display => {
                 v.push(item(Some(Glyph::Dark), "Dark Mode", "", Trail::Switch(self.st.dark), Act::DarkMode));
-                let ns = lumen_shell::localsend::setting("night_shift").as_deref() == Some("on");
-                v.push(item(Some(Glyph::NightShift), "Night Shift", "Warmer colours", Trail::Switch(ns), Act::NightShift));
-                if ns {
+                let mode = lumen_shell::localsend::setting("night_shift").unwrap_or_default();
+                let ns = mode == "on";
+                let auto = mode == "auto";
+                let sub = if auto { "Scheduled, 21:00 to 07:00" } else { "Warmer colours" };
+                v.push(item(Some(Glyph::NightShift), "Night Shift", sub, Trail::Switch(ns), Act::NightShift));
+                v.push(item(None, "Turn On Every Night", "", Trail::Switch(auto), Act::NightSchedule));
+                if ns || auto {
                     v.push(Row::Slider { key: SliderKey::Warmth, title: "Warmth".into(), value: warmth() });
                 }
                 if let Some((cur, max, _)) = &lists.kbd {
@@ -374,6 +382,7 @@ impl Control {
         let scroll = d.scroll.min(max_scroll);
         let mut ry = y + HEADER + 2.0 - scroll;
         let (hover, pressed, drag, join) = (d.hover, d.pressed, d.drag, d.join.clone());
+        let d_busy = d.busy.clone();
         for (i, row) in rows.iter().enumerate() {
             let rh = row_h(row);
             // Rows not wholly inside the list area are skipped (and take no clicks).
@@ -410,6 +419,9 @@ impl Control {
                         Trail::Switch(_) => 48.0,
                         _ => 40.0,
                     };
+                    let busy = d_busy.as_ref().is_some_and(|b| b.0 == *title && matches!(act, Act::Net { .. } | Act::Bt { .. }));
+                    let trail = if busy { &Trail::None } else { trail };
+                    let sub: &str = if busy { "Connecting…" } else { sub };
                     let tw = rx + rw - tx0 - trail_w - 6.0;
                     if sub.is_empty() {
                         c.text(&self.font, &fit(&self.font, title, 13.5, tw), tx0, ry + rh / 2.0 + 5.0, 13.5, white(0.95));
@@ -418,6 +430,11 @@ impl Control {
                         c.text(&self.font, &fit(&self.font, sub, 11.0, tw), tx0, ry + rh / 2.0 + 13.0, 11.0, white(0.55));
                     }
                     let (ex, cy) = (rx + rw - 12.0, ry + rh / 2.0);
+                    if busy {
+                        let t = d_busy.as_ref().map(|b| b.1.elapsed().as_secs_f32()).unwrap_or(0.0);
+                        let a0 = t * 6.0;
+                        c.arc(ex - 7.0, cy, 6.5, a0, a0 + 4.2, 2.0, white(0.8));
+                    }
                     match trail {
                         Trail::None => {}
                         Trail::Check => c.polyline(&[(ex - 13.0, cy), (ex - 8.0, cy + 5.0), (ex, cy - 5.0)], 2.2, [0.25, 0.62, 1.0, a]),
@@ -591,6 +608,11 @@ impl Control {
             Act::None => {}
             Act::Net { ssid, known, secure, active } => {
                 let q = shell_quote(&ssid);
+                if active || known || !secure {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.busy = Some((ssid.clone(), std::time::Instant::now(), active));
+                    }
+                }
                 if active {
                     run(&format!("nmcli con down id {q}"));
                 } else if known || !secure {
@@ -599,7 +621,13 @@ impl Control {
                     d.join = Some((ssid, String::new()));
                 }
             }
-            Act::Bt { mac, connected } => run(&format!("bluetoothctl {} {mac}", if connected { "disconnect" } else { "connect" })),
+            Act::Bt { mac, connected } => {
+                let name = self.reader.lists.lock().unwrap().bt.iter().find(|b| b.mac == mac).map(|b| b.name.clone()).unwrap_or_default();
+                if let Some(d) = self.detail.as_mut() {
+                    d.busy = Some((name, std::time::Instant::now(), connected));
+                }
+                run(&format!("bluetoothctl {} {mac}", if connected { "disconnect" } else { "connect" }));
+            }
             Act::Sink(id) => run(&format!("wpctl set-default {id}")),
             Act::Source(id) => run(&format!("wpctl set-default {id}")),
             Act::Profile(p) => run(&format!("powerprofilesctl set {p}")),
@@ -612,6 +640,12 @@ impl Control {
                 let on = lumen_shell::localsend::setting("night_shift").as_deref() == Some("on");
                 if !dry() {
                     lumen_shell::localsend::set_setting("night_shift", if on { "off" } else { "on" });
+                }
+            }
+            Act::NightSchedule => {
+                let auto = lumen_shell::localsend::setting("night_shift").as_deref() == Some("auto");
+                if !dry() {
+                    lumen_shell::localsend::set_setting("night_shift", if auto { "off" } else { "auto" });
                 }
             }
             Act::Timer(kind, m) => set_timer(kind, m),
@@ -656,6 +690,7 @@ impl Control {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 let cmd = format!("nmcli dev wifi connect {} password {}", shell_quote(ssid), shell_quote(pw));
+                d.busy = Some((ssid.clone(), std::time::Instant::now(), false));
                 d.join = None;
                 run(&cmd);
                 let _ = self.reader.poke.send(());

@@ -785,8 +785,16 @@ impl Control {
         self.detail = Some(Detail::new(module, from));
     }
 
+    /// Night Shift is on now (by hand, or by its schedule at night).
     fn night_on() -> bool {
-        lumen_shell::localsend::setting("night_shift").as_deref() == Some("on")
+        match lumen_shell::localsend::setting("night_shift").as_deref() {
+            Some("on") => true,
+            Some("auto") => {
+                let h: u32 = chrono_hour();
+                !(7..21).contains(&h)
+            }
+            _ => false,
+        }
     }
 
     /// The bottom row's battery text.
@@ -809,6 +817,11 @@ impl Control {
 }
 
 const S_MORPH: u64 = 8_000;
+
+fn chrono_hour() -> u32 {
+    use chrono::Timelike;
+    chrono::Local::now().hour()
+}
 
 fn fit(font: &Font, text: &str, size: f32, max: f32) -> String {
     if font.width(text, size) <= max {
@@ -1069,7 +1082,7 @@ impl Widget for Control {
     }
 
     fn animating(&self) -> bool {
-        self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some())
+        self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
     }
 
     fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
@@ -1273,6 +1286,16 @@ impl Widget for Control {
         let v = self.reader.lists.lock().unwrap().version;
         if v != self.lists_seen {
             self.lists_seen = v;
+            // A connect finished: the row's state flipped (or it is taking too long).
+            let lists = self.reader.lists.lock().unwrap().clone();
+            if let Some(d) = self.detail.as_mut() {
+                if let Some((name, since, was)) = d.busy.clone() {
+                    let now = lists.nets.iter().find(|n| n.ssid == name).map(|n| n.active).or_else(|| lists.bt.iter().find(|b| b.name == name).map(|b| b.connected));
+                    if now.is_some_and(|n| n != was) || since.elapsed().as_secs() > 20 {
+                        d.busy = None;
+                    }
+                }
+            }
         }
         true
     }
@@ -1335,6 +1358,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         control.open_detail(m, (PAD, PAD, W - 2.0 * PAD, TILE_H));
         if let (Some(d), Some(px)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_SCROLL").ok().and_then(|v| v.parse::<f32>().ok())) {
             d.scroll = px;
+        }
+        if let (Some(d), Ok(name)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_BUSY")) {
+            d.busy = Some((name, std::time::Instant::now(), false));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }

@@ -97,6 +97,7 @@ calls only read in tests.
   `$XDG_RUNTIME_DIR/lumen-request` (record, screenshot, screenshot-region, lock, logout).
 - [x] P7 Timers: Pause Media / Sleep / Shut Down after 15–90 min (systemd-run --user transient
   timers, end time in `$XDG_RUNTIME_DIR/lumen-timer-KIND`); menu bar shows a stopwatch + minutes.
-- [ ] P8 background apps; scrolling long lists; sunset schedule for Night Shift; "end of
-  track" media timer; connecting spinner.
+- [x] Scrolling long lists (Widget::scroll), "Connecting…" spinner, Night Shift schedule
+  (`night_shift = auto`, 21:00–07:00; "Turn On Every Night" in Display).
+- [ ] P8 background apps; real sunset times (needs location); "end of track" media timer.
 - Untested on hardware: clicks in detail rows, password entry, gamma, real timers.

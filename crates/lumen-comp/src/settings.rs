@@ -20,6 +20,8 @@ pub struct Settings {
     pub repeat_rate: i32,
     /// Night Shift: a warmer white point on the displays (udev: the CRTC gamma ramps).
     pub night_shift: bool,
+    /// `night_shift = auto`: on from 21:00 to 07:00 local time.
+    pub night_auto: bool,
     /// Its colour temperature in kelvin, 2700 (very warm) .. 6500 (neutral).
     pub night_temp: u32,
 }
@@ -27,7 +29,12 @@ pub struct Settings {
 impl Settings {
     /// The white point the displays should show now (6500: neutral).
     pub fn white_kelvin(&self) -> u32 {
-        if self.night_shift {
+        let night = || {
+            use chrono::Timelike;
+            let h = chrono::Local::now().hour();
+            !(7..21).contains(&h)
+        };
+        if self.night_shift || (self.night_auto && night()) {
             self.night_temp
         } else {
             6500
@@ -47,6 +54,7 @@ impl Default for Settings {
             repeat_delay: 200,
             repeat_rate: 25,
             night_shift: false,
+            night_auto: false,
             night_temp: 4000,
         }
     }
@@ -81,7 +89,10 @@ pub fn parse(text: &str) -> Settings {
             "pointer_speed" => s.pointer_speed = v.parse::<f64>().unwrap_or(0.0).clamp(-1.0, 1.0),
             "repeat_delay" => s.repeat_delay = v.parse::<i32>().unwrap_or(200).clamp(100, 2000),
             "repeat_rate" => s.repeat_rate = v.parse::<i32>().unwrap_or(25).clamp(1, 100),
-            "night_shift" => s.night_shift = flag(v),
+            "night_shift" => {
+                s.night_shift = flag(v);
+                s.night_auto = v == "auto";
+            }
             "night_temp" => s.night_temp = v.parse::<u32>().unwrap_or(4000).clamp(2700, 6500),
             _ => {}
         }
