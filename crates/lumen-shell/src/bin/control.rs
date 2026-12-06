@@ -244,6 +244,7 @@ enum Part {
     Dark,
     Power,
     AirDrop,
+    Focus,
     Brightness,
     Sound,
     SoundIcon,
@@ -335,7 +336,8 @@ fn layout() -> Vec<(Part, f32, f32, f32, f32)> {
     v.push((Part::AirDrop, PAD, y, half, TILE_H));
     v.push((Part::Dark, PAD + half + GAP, y, half, TILE_H));
     y += TILE_H + GAP;
-    v.push((Part::Power, PAD, y, W - 2.0 * PAD, TILE_H));
+    v.push((Part::Focus, PAD, y, half, TILE_H));
+    v.push((Part::Power, PAD + half + GAP, y, half, TILE_H));
     y += TILE_H + GAP;
     v.push((Part::Brightness, PAD, y, W - 2.0 * PAD, SLIDER_H));
     y += SLIDER_H + GAP;
@@ -524,6 +526,16 @@ fn moon_glyph(c: &mut Canvas, x: f32, y: f32, col: [f32; 4]) {
     let bg = if col[0] > 0.95 && col[3] > 0.95 { [0.0, 0.48, 1.0, 1.0] } else { [0.32, 0.32, 0.34, 1.0] };
     c.circle(x + 4.5, y - 3.5, 7.0, bg);
 }
+/// Dark Mode as macOS draws it: a circle, its left half filled.
+fn dark_glyph(c: &mut Canvas, x: f32, y: f32, col: [f32; 4]) {
+    c.ring(x, y, 8.0, 1.8, col);
+    let mut pts = Vec::new();
+    for i in 0..=16 {
+        let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 16.0;
+        pts.push((x + 8.0 * a.cos(), y + 8.0 * a.sin()));
+    }
+    c.polygon(&pts, col);
+}
 fn bolt_glyph(c: &mut Canvas, x: f32, y: f32, col: [f32; 4]) {
     c.polygon(&[(x + 2.0, y - 9.0), (x - 5.5, y + 1.5), (x - 0.5, y + 1.5), (x - 2.0, y + 9.0), (x + 5.5, y - 1.5), (x + 0.5, y - 1.5)], col);
 }
@@ -590,7 +602,7 @@ impl Widget for Control {
                 }
                 Part::Dark => {
                     let on = on_of(st.dark);
-                    self.tile(c, x, y, w, on, hover, held, &moon_glyph, "Dark Mode", if st.dark { "On" } else { "Off" })
+                    self.tile(c, x, y, w, on, hover, held, &dark_glyph, "Dark Mode", if st.dark { "On" } else { "Off" })
                 }
                 Part::Power => {
                     let sub = match st.power.as_str() {
@@ -606,6 +618,11 @@ impl Widget for Control {
                     let en = lumen_shell::localsend::enabled();
                     let on = on_of(en);
                     self.tile(c, x, y, w, on, hover, held, &airdrop_glyph, "AirDrop", if en { "Everyone" } else { "Receiving Off" });
+                }
+                Part::Focus => {
+                    let on_ = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
+                    let on = on_of(on_);
+                    self.tile(c, x, y, w, on, hover, held, &moon_glyph, "Focus", if on_ { "Do Not Disturb" } else { "Off" });
                 }
                 Part::Brightness => {
                     let polled = st.backlight.as_ref().map(|(cur, max, _)| *cur as f32 / (*max).max(1) as f32).unwrap_or(1.0);
@@ -751,6 +768,12 @@ impl Widget for Control {
                 let en = lumen_shell::localsend::enabled();
                 if !dry() {
                     lumen_shell::localsend::set_setting("airdrop", if en { "off" } else { "on" });
+                }
+            }
+            Part::Focus => {
+                let on = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
+                if !dry() {
+                    lumen_shell::localsend::set_setting("focus", if on { "off" } else { "on" });
                 }
             }
             Part::Media => {}

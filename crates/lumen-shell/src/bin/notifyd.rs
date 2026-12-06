@@ -93,6 +93,12 @@ impl Server {
         };
         let body = strip_markup(&body);
         lumen_shell::history::append(&app_name, &summary, &body);
+        // Focus (Do Not Disturb): kept in Notification Center only; urgent ones and AirDrop
+        // requests still come through, as on macOS.
+        let urgent = hints.get("urgency").and_then(|v| u8::try_from(v.try_clone().ok()?).ok()) == Some(2);
+        if lumen_shell::localsend::setting("focus").as_deref() == Some("on") && !urgent && app_name != "AirDrop" {
+            return id;
+        }
         let _ = self.tx.send(Msg::Show(Note { id, app: app_name, icon, summary, body, actions, timeout }));
         id
     }

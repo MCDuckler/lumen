@@ -98,6 +98,10 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
       Click it: banner "Screen recording saved" (Show / Share); video in ~/Videos plays smoothly.
 - [ ] Log: does drawing stay smooth while recording (2560x1600 read back 30×/s)?
 
+## Focus
+- [ ] Control Center › Focus on: moon in the menu bar; `notify-send hi` shows no banner but is in
+      the clock's list; `notify-send -u critical hi` still shows. Dark Mode tile has a half-circle.
+
 ## Apps
 - [ ] `serein` from Alacritty: window opens (log shows "[Serein] GPU adapter: …"). If it says
       "no GPU adapter can draw this window", send me the log; `WGPU_BACKEND=gl serein` works meanwhile.

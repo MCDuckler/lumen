@@ -33,6 +33,8 @@ struct Panel {
     /// A screen recording runs: a stop button in the bar, and where it is.
     recording: bool,
     rec_x: (f32, f32),
+    /// Focus (Do Not Disturb) is on: a moon in the bar.
+    focus: bool,
 }
 
 /// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
@@ -179,6 +181,12 @@ impl Widget for Panel {
         if !items.is_empty() {
             rx -= 4.0;
         }
+        // Focus: a crescent moon.
+        if self.focus {
+            rx -= 24.0;
+            c.polygon(&crescent(rx + 11.0, h as f32 / 2.0, 7.0), fg);
+            rx -= 2.0;
+        }
         // Screen recording: macOS's stop button (a square in a circle).
         self.rec_x = (0.0, 0.0);
         if self.recording {
@@ -252,6 +260,9 @@ impl Widget for Panel {
         let rec = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join("lumen-recording").exists();
         let changed = c != self.clock || b != self.battery || tv != self.tray_seen || rec != self.recording;
         self.recording = rec;
+        let focus = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
+        let changed = changed || focus != self.focus;
+        self.focus = focus;
         self.tray_seen = tv;
         self.clock = c;
         self.battery = b;
@@ -276,5 +287,44 @@ impl Panel {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let regular = Font::load("Geist").ok_or("no font for Geist")?;
     let bold = Font::load("Geist:bold").ok_or("no bold font")?;
-    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0) })
+    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false })
+}
+
+/// A crescent moon centred at (x, y), radius r: the outer circle's left side and the edge of a
+/// circle bitten out of its top right.
+fn crescent(x: f32, y: f32, r: f32) -> Vec<(f32, f32)> {
+    let (bx, by, br) = (x + r * 0.55, y - r * 0.45, r * 0.85);
+    // Where the two circles cross, by stepping round the outer one.
+    let inside = |px: f32, py: f32| (px - bx).powi(2) + (py - by).powi(2) < br * br;
+    let n = 96;
+    let pt = |i: usize| {
+        let a = std::f32::consts::TAU * i as f32 / n as f32;
+        (x + r * a.cos(), y + r * a.sin())
+    };
+    let mut pts: Vec<(f32, f32)> = Vec::new();
+    // Outer arc: the points not bitten, in order starting just after the bite.
+    let start = (0..n).find(|&i| inside(pt(i).0, pt(i).1) && !inside(pt((i + 1) % n).0, pt((i + 1) % n).1)).unwrap_or(0) + 1;
+    for k in 0..n {
+        let p = pt((start + k) % n);
+        if inside(p.0, p.1) {
+            break;
+        }
+        pts.push(p);
+    }
+    let (first, last) = (*pts.first().unwrap_or(&(x, y)), *pts.last().unwrap_or(&(x, y)));
+    // Back along the bite, from the last outer point to the first.
+    let ang = |p: (f32, f32)| (p.1 - by).atan2(p.0 - bx);
+    let (a0, mut a1) = (ang(last), ang(first));
+    // The bite's edge inside the moon runs the short way round (through the moon's middle).
+    while a1 > a0 {
+        a1 -= std::f32::consts::TAU;
+    }
+    if a0 - a1 > std::f32::consts::PI {
+        a1 += std::f32::consts::TAU;
+    }
+    for i in 1..24 {
+        let a = a0 + (a1 - a0) * i as f32 / 24.0;
+        pts.push((bx + br * a.cos(), by + br * a.sin()));
+    }
+    pts
 }
