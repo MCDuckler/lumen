@@ -1,0 +1,4 @@
+#%PAM-1.0
+# Lumen's lock screen: the same password checks as the login (system-auth).
+auth      include   system-auth
+account   include   system-auth

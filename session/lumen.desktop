@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Lumen
+Comment=Liquid Glass Wayland desktop
+Exec=/usr/local/bin/lumen-session
+Type=Application
+DesktopNames=Lumen

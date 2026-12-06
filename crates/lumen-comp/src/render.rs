@@ -1,0 +1,1359 @@
+//! Frame pipeline.
+//!
+//! 1. Backdrop: wallpaper, background/bottom layers and windows, drawn into a texture.
+//! 2. Blur: dual Kawase, down to 1/2^n and back up to 1/2.
+//! 3. Output: the backdrop, then each glass region sampling the blurred texture, then the
+//!    top/overlay layer surfaces (the content that sits on glass).
+
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            element::{surface::WaylandSurfaceRenderElement, AsRenderElements, Element, RenderElement},
+            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
+            Bind, Color32F, Frame, ImportMem, Offscreen, Renderer, Texture,
+        },
+    },
+    desktop::{layer_map_for_output, LayerSurface},
+    output::Output,
+    utils::{Buffer as BufferCoord, Physical, Point, Rectangle, Scale, Size, Transform},
+    wayland::shell::wlr_layer::{Anchor, Layer},
+};
+
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
+use crate::{
+    glass::{Material, Programs},
+    state::Lumen,
+};
+
+type Elem = WaylandSurfaceRenderElement<GlesRenderer>;
+
+smithay::backend::renderer::element::render_elements! {
+    /// A window's content: its live surfaces, or the picture it left when it closed.
+    pub WinElem<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Snap=smithay::backend::renderer::element::texture::TextureRenderElement<GlesTexture>,
+}
+
+enum Pointer {
+    None,
+    Elements(Vec<Elem>),
+    Texture(GlesTexture, Point<i32, Physical>),
+}
+
+/// One glass shape on an output, in output physical px.
+type BlurKey = (
+    Vec<Rectangle<i32, Physical>>,
+    Vec<(smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Rectangle<i32, Physical>)>,
+    usize,
+);
+
+#[derive(Debug, Clone, Copy)]
+pub struct GlassRegion {
+    pub rect: Rectangle<f64, Physical>,
+    pub radius: f64,
+    pub material: Material,
+    /// Fading in or out.
+    pub alpha: f32,
+}
+
+#[derive(Default)]
+pub struct Pipeline {
+    programs: Option<Programs>,
+    size: Size<i32, Physical>,
+    backdrop: Option<GlesTexture>,
+    down: Vec<GlesTexture>,
+    up: Vec<GlesTexture>,
+    wallpaper: Option<GlesTexture>,
+    wallpaper_failed: bool,
+    wallpaper_gen: u64,
+    /// What was under the glass when the blur was last made; equal means the blur is current.
+    blur_key: Option<BlurKey>,
+    bars: std::collections::HashMap<crate::titlebar::Look, GlesTexture>,
+    /// Blur behind app windows: the wallpaper and desktop layers only (other windows do not show
+    /// through), made again only when those change.
+    wscene: Option<GlesTexture>,
+    wdown: Vec<GlesTexture>,
+    wup: Vec<GlesTexture>,
+    /// The app switcher's content, made once per look.
+    switcher_tex: Option<(crate::switcher::Look, GlesTexture)>,
+    osd_tex: Option<(crate::osd::Look, GlesTexture)>,
+    /// When backdrop brightness was last measured for glass clients.
+    luma_at: Option<std::time::Instant>,
+    wblur_key: Option<(u64, Vec<(smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter)>, usize, f32)>,
+    /// Theme pointers by name: texture, hotspot (px), for scale.
+    cursors: std::collections::HashMap<String, Option<(GlesTexture, (i32, i32), f64)>>,
+}
+
+/// Loads pointer `name` of the GNOME cursor theme at `px`.
+fn load_cursor(name: &str, px: u32) -> Option<(Vec<u8>, u32, u32, (i32, i32))> {
+    let gs = |key: &str| {
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", key])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().trim_matches('\'').to_string())
+    };
+    let theme = std::env::var("XCURSOR_THEME").ok().or_else(|| gs("cursor-theme")).unwrap_or_else(|| "default".into());
+    let path = xcursor::CursorTheme::load(&theme)
+        .load_icon(name)
+        .or_else(|| xcursor::CursorTheme::load(&theme).load_icon("default"))
+        .or_else(|| xcursor::CursorTheme::load(&theme).load_icon("left_ptr"))
+        .or_else(|| xcursor::CursorTheme::load("Adwaita").load_icon("default"))?;
+    let images = xcursor::parser::parse_xcursor(&std::fs::read(path).ok()?)?;
+    let best = images.iter().min_by_key(|i| (i.size as i64 - px as i64).abs())?;
+    Some((best.pixels_rgba.clone(), best.width, best.height, (best.xhot as i32, best.yhot as i32)))
+}
+
+impl Pipeline {
+    fn ensure_targets(&mut self, renderer: &mut GlesRenderer, size: Size<i32, Physical>, passes: usize) -> Result<(), GlesError> {
+        if self.programs.is_none() {
+            self.programs = Some(Programs::compile(renderer)?);
+        }
+        if self.size == size && self.backdrop.is_some() && self.down.len() == passes {
+            return Ok(());
+        }
+        let make = |r: &mut GlesRenderer, w: i32, h: i32| -> Result<GlesTexture, GlesError> {
+            Offscreen::<GlesTexture>::create_buffer(r, Fourcc::Abgr8888, Size::<i32, BufferCoord>::from((w.max(1), h.max(1))))
+        };
+        self.blur_key = None;
+        self.wblur_key = None;
+        self.wscene = Some(make(renderer, size.w, size.h)?);
+        self.wdown.clear();
+        self.wup.clear();
+        for i in 1..=passes {
+            self.wdown.push(make(renderer, size.w >> i, size.h >> i)?);
+        }
+        for i in (1..passes).rev() {
+            self.wup.push(make(renderer, size.w >> i, size.h >> i)?);
+        }
+        self.backdrop = Some(make(renderer, size.w, size.h)?);
+        self.down.clear();
+        self.up.clear();
+        for i in 1..=passes {
+            self.down.push(make(renderer, size.w >> i, size.h >> i)?);
+        }
+        // Up targets for levels passes-1 .. 1 (the last one, level 1, is the blurred result).
+        for i in (1..passes).rev() {
+            self.up.push(make(renderer, size.w >> i, size.h >> i)?);
+        }
+        if self.size != size {
+            self.wallpaper = None;
+            self.blur_key = None;
+        }
+        self.size = size;
+        Ok(())
+    }
+
+    /// The wallpaper and desktop layers, blurred (for blur behind app windows). Cached until
+    /// they change.
+    #[allow(clippy::too_many_arguments)]
+    fn window_blur(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        state: &Lumen,
+        wallpaper: Option<&GlesTexture>,
+        below: &[Elem],
+        size: Size<i32, Physical>,
+        scale: f64,
+        passes: usize,
+        dim: f32,
+    ) -> Result<Option<GlesTexture>, GlesError> {
+        let key = (state.settings.wallpaper_gen, below.iter().map(|e| (e.id().clone(), e.current_commit())).collect::<Vec<_>>(), passes, dim);
+        let result = if passes == 1 { self.wdown.first().cloned() } else { self.wup.last().cloned() };
+        if self.wblur_key.as_ref() == Some(&key) {
+            return Ok(result);
+        }
+        let Some(mut scene) = self.wscene.clone() else {
+            return Ok(None);
+        };
+        {
+            let mut fb = renderer.bind(&mut scene)?;
+            let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
+            frame.clear(Color32F::new(0.05, 0.05, 0.06, 1.0), &[Rectangle::from_size(size)])?;
+            if let Some(wp) = wallpaper {
+                draw_cover(&mut frame, wp, size)?;
+            }
+            draw_elements(&mut frame, below, scale)?;
+            if dim > 0.0 {
+                frame.draw_solid(Rectangle::from_size(size), &[Rectangle::from_size(size)], Color32F::new(0.0, 0.0, 0.0, dim))?;
+            }
+            let _ = frame.finish()?;
+        }
+        let programs = self.programs.as_ref().unwrap();
+        let all = [Rectangle::<i32, Physical>::from_size(size)];
+        let mut src = scene;
+        for dst in &self.wdown {
+            pass(renderer, &src, &mut dst.clone(), &programs.down, 1.0, &all, size)?;
+            src = dst.clone();
+        }
+        for dst in &self.wup {
+            pass(renderer, &src, &mut dst.clone(), &programs.up, 1.0, &all, size)?;
+            src = dst.clone();
+        }
+        self.wblur_key = Some(key);
+        Ok(result)
+    }
+
+    fn wallpaper(&mut self, renderer: &mut GlesRenderer, state: &Lumen) -> Option<GlesTexture> {
+        if self.wallpaper_gen != state.settings.wallpaper_gen {
+            self.wallpaper_gen = state.settings.wallpaper_gen;
+            self.wallpaper = None;
+            self.wallpaper_failed = false;
+            self.blur_key = None;
+        }
+        if self.wallpaper.is_none() && !self.wallpaper_failed {
+            let path = match &state.config.wallpaper {
+                Some(p) if p.as_os_str() == "test" => None,
+                Some(p) if p.as_os_str() == "gnome" => gnome_wallpaper(),
+                Some(p) => Some(p.clone()),
+                None => None,
+            };
+            let img = match &path {
+                Some(path) => match load_image(path) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        tracing::warn!("wallpaper {}: {e}", path.display());
+                        demo_wallpaper()
+                    }
+                },
+                None => demo_wallpaper(),
+            };
+            // Crop and scale to the output once: sampling a huge texture every frame costs real
+            // GPU time at 240 Hz.
+            let img = cover_resize(img, self.size.w.max(1) as u32, self.size.h.max(1) as u32);
+            // The lock screen draws the same picture.
+            if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("lumen")) {
+                let copy = img.clone();
+                std::thread::spawn(move || {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let tmp = dir.join("wallpaper.png.tmp");
+                    if copy.save_with_format(&tmp, image::ImageFormat::Png).is_ok() {
+                        let _ = std::fs::rename(&tmp, dir.join("wallpaper.png"));
+                    }
+                });
+            }
+            let size = Size::<i32, BufferCoord>::from((img.width() as i32, img.height() as i32));
+            match renderer.import_memory(img.as_raw(), Fourcc::Abgr8888, size, false) {
+                Ok(tex) => self.wallpaper = Some(tex),
+                Err(e) => {
+                    tracing::warn!("wallpaper upload failed: {e}");
+                    self.wallpaper_failed = true;
+                }
+            }
+        }
+        self.wallpaper.clone()
+    }
+
+    /// Renders one frame of `output` into `target`.
+    pub fn render_output<'b>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut <GlesRenderer as smithay::backend::renderer::RendererSuper>::Framebuffer<'b>,
+        state: &Lumen,
+        output: &Output,
+    ) -> Result<(), GlesError> {
+        let Some(mode) = output.current_mode() else {
+            return Ok(());
+        };
+        let size = mode.size;
+        let transform = output.current_transform();
+        let scale = output.current_scale().fractional_scale();
+        let passes = state.config.blur_passes.clamp(1, 6);
+        self.ensure_targets(renderer, size, passes)?;
+        let wallpaper = self.wallpaper(renderer, state);
+
+        // Windows that just closed: copy their last picture into textures of our own before
+        // the client's buffers are reused.
+        for c in state.closing.borrow_mut().iter_mut().filter(|c| !c.owned) {
+            c.owned = true;
+            for s in &mut c.snaps {
+                let size = s.texture.size();
+                let Ok(mut copy) = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size) else {
+                    continue;
+                };
+                let ok = (|| -> Result<(), GlesError> {
+                    let mut fb = renderer.bind(&mut copy)?;
+                    let px = Size::<i32, Physical>::from((size.w, size.h));
+                    let mut frame = renderer.render(&mut fb, px, Transform::Normal)?;
+                    let full = Rectangle::<i32, Physical>::from_size(px);
+                    frame.clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full])?;
+                    frame.render_texture_from_to(&s.texture, Rectangle::from_size(size.to_f64()), full, &[full], &[], Transform::Normal, 1.0, None, &[])?;
+                    let _ = frame.finish()?;
+                    Ok(())
+                })();
+                if ok.is_ok() {
+                    s.texture = copy;
+                }
+            }
+        }
+        // Collect everything first: the frames borrow the renderer.
+        let (below, mut windows) = scene_below(renderer, state, output, scale);
+        // Title bar textures, made once per look; looks no longer on screen are dropped.
+        let mut used = std::collections::HashSet::new();
+        for w in &mut windows {
+            if let Some((look, tex)) = &mut w.bar {
+                if !self.bars.contains_key(look) {
+                    let radius = (WINDOW_RADIUS * scale) as f32;
+                    if let Some(pm) = crate::titlebar::render(look, radius) {
+                        let size = Size::<i32, BufferCoord>::from((pm.width() as i32, pm.height() as i32));
+                        if let Ok(t) = renderer.import_memory(pm.data(), Fourcc::Abgr8888, size, false) {
+                            self.bars.insert(look.clone(), t);
+                        }
+                    }
+                }
+                *tex = self.bars.get(look).cloned();
+                used.insert(look.clone());
+            }
+        }
+        self.bars.retain(|k, _| used.contains(k));
+        // A fullscreen window hides the menu bar and dock, as on macOS.
+        let fullscreen = state.space.elements().any(crate::wm::is_fullscreen);
+        let above_layers: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
+        let above = layers(renderer, output, scale, above_layers);
+        let mut regions = glass_regions(state, output, scale);
+        if fullscreen {
+            regions.clear();
+        }
+        // The app switcher: glass in the middle of the screen, its content drawn on top later.
+        let mut switcher: Option<(Rectangle<f64, Physical>, GlesTexture)> = None;
+        if state.switcher.as_ref().is_some_and(|s| !s.visible()) {
+            state.animating.set(true);
+        }
+        match state.switcher_look(scale) {
+            Some(look) => {
+                if self.switcher_tex.as_ref().is_none_or(|(l, _)| *l != look) {
+                    self.switcher_tex = crate::switcher::render(&look).and_then(|pm| {
+                        let sz = Size::<i32, BufferCoord>::from((pm.width() as i32, pm.height() as i32));
+                        renderer.import_memory(pm.data(), Fourcc::Abgr8888, sz, false).ok().map(|t| (look.clone(), t))
+                    });
+                }
+                if let (Some((_, tex)), Some(sw)) = (&self.switcher_tex, state.switcher.as_ref()) {
+                    let (w, h) = sw.size();
+                    let (w, h) = (w as f64 * scale, h as f64 * scale);
+                    let rect = Rectangle::<f64, Physical>::new(((size.w as f64 - w) / 2.0, (size.h as f64 - h) / 2.0).into(), (w, h).into());
+                    regions.push(GlassRegion { rect, radius: crate::switcher::RADIUS as f64 * scale, material: Material::SLAB, alpha: 1.0 });
+                    switcher = Some((rect, tex.clone()));
+                }
+            }
+            None => self.switcher_tex = None,
+        }
+        // Tiling preview: a glass sheet where the dragged window will go, growing in.
+        if let (Some((rect, since)), Some(geo)) = (state.snap_preview, state.space.output_geometry(output)) {
+            let t = (since.elapsed().as_secs_f64() / 0.18).min(1.0);
+            if t < 1.0 {
+                state.animating.set(true);
+            }
+            let e = 1.0 - (1.0 - t).powi(3);
+            let r = rect.to_f64();
+            let k = 0.94 + 0.06 * e;
+            let (w, h) = (r.size.w * k, r.size.h * k);
+            let loc = Point::<f64, smithay::utils::Logical>::from((r.loc.x + (r.size.w - w) / 2.0 - geo.loc.x as f64, r.loc.y + (r.size.h - h) / 2.0 - geo.loc.y as f64));
+            let phys = Rectangle::<f64, smithay::utils::Logical>::new(loc, (w, h).into()).to_physical(scale);
+            regions.push(GlassRegion { rect: phys, radius: 14.0 * scale, material: Material::CLEAR, alpha: (0.85 * e) as f32 });
+        }
+        // The volume / brightness HUD, top right under the menu bar.
+        let mut osd: Option<(Rectangle<f64, Physical>, GlesTexture, f32)> = None;
+        match state.osd_look(scale) {
+            Some((look, alpha)) => {
+                state.animating.set(true);
+                if self.osd_tex.as_ref().is_none_or(|(l, _)| *l != look) {
+                    self.osd_tex = crate::osd::render(&look).and_then(|pm| {
+                        let sz = Size::<i32, BufferCoord>::from((pm.width() as i32, pm.height() as i32));
+                        renderer.import_memory(pm.data(), Fourcc::Abgr8888, sz, false).ok().map(|t| (look.clone(), t))
+                    });
+                }
+                if let Some((_, tex)) = &self.osd_tex {
+                    let (w, h) = (crate::osd::W as f64 * scale, crate::osd::H as f64 * scale);
+                    let x = size.w as f64 - w - crate::osd::RIGHT as f64 * scale;
+                    // Slides up a little as it fades.
+                    let y = (crate::osd::TOP as f64 - 6.0 * (1.0 - alpha as f64)) * scale;
+                    let rect = Rectangle::<f64, Physical>::new((x, y).into(), (w, h).into());
+                    regions.push(GlassRegion { rect, radius: h / 2.0, material: Material::SLAB, alpha });
+                    osd = Some((rect, tex.clone(), alpha));
+                }
+            }
+            None => self.osd_tex = None,
+        }
+        let pointer = self.pointer(renderer, state, output, scale);
+        let full = Rectangle::<i32, Physical>::from_size(size);
+
+        if state.lock.is_locked() {
+            // Only the lock client's surface; black until it has one.
+            let lock: Vec<Elem> = match state.lock.surface_for(output) {
+                Some(s) => smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                    renderer,
+                    s.wl_surface(),
+                    (0, 0),
+                    Scale::from(scale),
+                    1.0,
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                ),
+                None => Vec::new(),
+            };
+            let mut frame = renderer.render(target, size, transform)?;
+            frame.clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[full])?;
+            draw_elements(&mut frame, &lock.into_iter().rev().collect::<Vec<_>>(), scale)?;
+            if !lock_empty_pointer(&pointer) {
+                draw_pointer(&mut frame, pointer, scale)?;
+            }
+            let _ = frame.finish()?;
+            return Ok(());
+        }
+
+        let dim = state.overview.as_ref().map(|o| 0.3 * o.progress().clamp(0.0, 1.0) as f32).unwrap_or(0.0);
+        // 0. Blur behind app windows that asked for it.
+        let wblur = if windows.iter().any(|w| !w.blur.is_empty()) {
+            self.window_blur(renderer, state, wallpaper.as_ref(), &below, size, scale, passes, dim)?
+        } else {
+            None
+        };
+        for w in &mut windows {
+            w.backdrop = wblur.clone();
+        }
+        // 1. The scene under the glass. With an untransformed output it goes straight into the
+        // output buffer and only the parts glass needs are copied into the backdrop (one
+        // full-screen pass less); otherwise into the backdrop, copied out in step 3.
+        let direct = transform == Transform::Normal && std::env::var_os("LUMEN_NO_DIRECT").is_none();
+        let mut backdrop = self.backdrop.clone().unwrap();
+        {
+            let programs = self.programs.as_ref().unwrap();
+            if direct {
+                let mut frame = renderer.render(target, size, Transform::Normal)?;
+                draw_scene(&mut frame, programs, wallpaper.as_ref(), &below, &windows, size, scale, dim)?;
+                let _ = frame.finish()?;
+            } else {
+                let mut fb = renderer.bind(&mut backdrop)?;
+                let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
+                draw_scene(&mut frame, programs, wallpaper.as_ref(), &below, &windows, size, scale, dim)?;
+                let _ = frame.finish()?;
+            }
+        }
+
+        // 2. Blur, only when something is glass.
+        let programs = self.programs.as_ref().unwrap();
+        let blurred = if regions.is_empty() {
+            None
+        } else {
+            // Blur only around glass: each region plus what its bend and the blur reach.
+            let reach = (2i32 << passes) * 2 + (40.0 * scale) as i32;
+            let areas: Vec<Rectangle<i32, Physical>> = regions
+                .iter()
+                .map(|r| {
+                    let x0 = r.rect.loc.x.floor() as i32 - reach;
+                    let y0 = r.rect.loc.y.floor() as i32 - reach;
+                    let x1 = (r.rect.loc.x + r.rect.size.w).ceil() as i32 + reach;
+                    let y1 = (r.rect.loc.y + r.rect.size.h).ceil() as i32 + reach;
+                    Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
+                })
+                .collect();
+            // Same elements, same commits, same places under the glass: last frame's blur holds.
+            let sc = Scale::from(scale);
+            let touches = |g: &Rectangle<i32, Physical>| areas.iter().any(|a| a.overlaps(*g));
+            let mut elems = Vec::new();
+            for e in &below {
+                let g = e.geometry(sc);
+                if touches(&g) {
+                    elems.push((e.id().clone(), e.current_commit(), g));
+                }
+            }
+            for w in &windows {
+                for e in w.elems() {
+                    let g = e.geometry(sc);
+                    if touches(&g) {
+                        elems.push((e.id().clone(), e.current_commit(), g));
+                    }
+                }
+            }
+            let key: BlurKey = (areas.clone(), elems, passes);
+            let fresh = self.blur_key.as_ref() == Some(&key) && !state.animating.get();
+            self.blur_key = Some(key);
+            if direct && !fresh {
+                use smithay::backend::renderer::{Blit, TextureFilter};
+                let mut bfb = renderer.bind(&mut backdrop)?;
+                for a in &areas {
+                    if let Some(a) = a.intersection(full) {
+                        renderer.blit(&*target, &mut bfb, a, a, TextureFilter::Nearest)?;
+                    }
+                }
+            }
+            let mut src = backdrop.clone();
+            if fresh {
+                src = if passes == 1 { self.down[0].clone() } else { self.up.last().cloned().unwrap_or_else(|| self.down[0].clone()) };
+            }
+            for dst in self.down.iter().filter(|_| !fresh) {
+                pass(renderer, &src, &mut dst.clone(), &programs.down, 1.0, &areas, size)?;
+                src = dst.clone();
+            }
+            for dst in self.up.iter().filter(|_| !fresh) {
+                pass(renderer, &src, &mut dst.clone(), &programs.up, 1.0, &areas, size)?;
+                src = dst.clone();
+            }
+            if passes == 1 {
+                // A single down pass is already at 1/2.
+                src = self.down[0].clone();
+            }
+            Some(src)
+        };
+
+        // How bright the glass backdrops are, for content that adapts (the menu bar's text).
+        if let Some(blurred) = &blurred {
+            if self.luma_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250)) {
+                self.luma_at = Some(std::time::Instant::now());
+                measure_backdrops(renderer, blurred, output, size, scale);
+            }
+        }
+
+        // 3. Output.
+        let mut frame = renderer.render(target, size, transform)?;
+        if !direct {
+            frame.clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[full])?;
+            let src = Rectangle::<f64, BufferCoord>::from_size(backdrop.size().to_f64());
+            frame.render_texture_from_to(&backdrop, src, full, &[Rectangle::from_size(size)], &[], Transform::Normal, 1.0, None, &[])?;
+        }
+        if let Some(blurred) = &blurred {
+            for region in &regions {
+                draw_glass(&mut frame, blurred, &programs.glass, region, size, scale)?;
+            }
+        }
+        draw_elements(&mut frame, &above, scale)?;
+        if let Some((rect, tex, alpha)) = &osd {
+            let dst = Rectangle::<i32, Physical>::new(rect.loc.to_i32_round(), tex.size().to_logical(1, Transform::Normal).to_physical(1).into());
+            let src = Rectangle::<f64, BufferCoord>::from_size(tex.size().to_f64());
+            frame.render_texture_from_to(tex, src, dst, &[Rectangle::from_size(dst.size)], &[], Transform::Normal, *alpha, None, &[])?;
+        }
+        if let Some((rect, tex)) = &switcher {
+            let dst = Rectangle::<i32, Physical>::new(rect.loc.to_i32_round(), tex.size().to_logical(1, Transform::Normal).to_physical(1).into());
+            let src = Rectangle::<f64, BufferCoord>::from_size(tex.size().to_f64());
+            frame.render_texture_from_to(tex, src, dst, &[Rectangle::from_size(dst.size)], &[], Transform::Normal, 1.0, None, &[])?;
+        }
+        // The screenshot region being dragged, as on macOS: a light fill and a thin outline.
+        if let (Some(Some(a)), false) = (state.region, state.capture_pending) {
+            if let Some(geo) = state.space.output_geometry(output) {
+                let b = state.seat.get_pointer().unwrap().current_location();
+                let o = geo.loc.to_f64();
+                let p0 = Point::<f64, smithay::utils::Logical>::from((a.x.min(b.x) - o.x, a.y.min(b.y) - o.y)).to_physical(scale).to_i32_round::<i32>();
+                let p1 = Point::<f64, smithay::utils::Logical>::from((a.x.max(b.x) - o.x, a.y.max(b.y) - o.y)).to_physical(scale).to_i32_round::<i32>();
+                let rect = Rectangle::<i32, Physical>::new(p0, (p1.x - p0.x, p1.y - p0.y).into());
+                if !rect.is_empty() {
+                    frame.draw_solid(rect, &[Rectangle::from_size(rect.size)], Color32F::new(0.16, 0.16, 0.16, 0.16))?;
+                    let t = 1;
+                    for edge in [
+                        Rectangle::new(p0, (rect.size.w, t).into()),
+                        Rectangle::new((p0.x, p1.y - t).into(), (rect.size.w, t).into()),
+                        Rectangle::new(p0, (t, rect.size.h).into()),
+                        Rectangle::new((p1.x - t, p0.y).into(), (t, rect.size.h).into()),
+                    ] {
+                        frame.draw_solid(edge, &[Rectangle::from_size(edge.size)], Color32F::new(0.85, 0.85, 0.85, 0.85))?;
+                    }
+                }
+            }
+        }
+        draw_pointer(&mut frame, pointer, scale)?;
+        let _ = frame.finish()?;
+        Ok(())
+    }
+
+    /// What to draw for the pointer on `output`, if we draw it at all.
+    fn pointer(&mut self, renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scale: f64) -> Pointer {
+        use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
+        if !state.draw_cursor || state.capture_pending {
+            return Pointer::None;
+        }
+        let Some(geo) = state.space.output_geometry(output) else {
+            return Pointer::None;
+        };
+        let loc = state.seat.get_pointer().unwrap().current_location();
+        if !geo.to_f64().contains(loc) {
+            return Pointer::None;
+        }
+        let local = (loc - geo.loc.to_f64()).to_physical(scale);
+        let crosshair = CursorImageStatus::Named(smithay::input::pointer::CursorIcon::Crosshair);
+        let status = if state.region.is_some() { &crosshair } else { &state.cursor_status };
+        match status {
+            CursorImageStatus::Hidden => Pointer::None,
+            CursorImageStatus::Surface(surface) => {
+                let hotspot = smithay::wayland::compositor::with_states(surface, |s| {
+                    s.data_map
+                        .get::<CursorImageSurfaceData>()
+                        .map(|d| d.lock().unwrap().hotspot)
+                        .unwrap_or_default()
+                });
+                let at = (local - hotspot.to_f64().to_physical(scale)).to_i32_round();
+                let elems: Vec<Elem> = smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    at,
+                    Scale::from(scale),
+                    1.0,
+                    smithay::backend::renderer::element::Kind::Cursor,
+                );
+                Pointer::Elements(elems.into_iter().rev().collect())
+            }
+            CursorImageStatus::Named(icon) => {
+                let name = icon.name();
+                let stale = self.cursors.get(name).is_none_or(|c| c.as_ref().is_some_and(|c| c.2 != scale));
+                if stale {
+                    let loaded = load_cursor(name, (24.0 * scale).round() as u32).and_then(|(px, w, h, hot)| {
+                        renderer
+                            .import_memory(&px, Fourcc::Abgr8888, (w as i32, h as i32).into(), false)
+                            .ok()
+                            .map(|t| (t, hot, scale))
+                    });
+                    self.cursors.insert(name.to_string(), loaded);
+                }
+                match self.cursors.get(name).and_then(|c| c.as_ref()) {
+                    Some((tex, hot, _)) => {
+                        let at = Point::<i32, Physical>::from((local.x.round() as i32 - hot.0, local.y.round() as i32 - hot.1));
+                        Pointer::Texture(tex.clone(), at)
+                    }
+                    None => Pointer::None,
+                }
+            }
+        }
+    }
+}
+
+/// Draws `src` into all of `dst` with a Kawase program.
+fn pass(
+    renderer: &mut GlesRenderer,
+    src: &GlesTexture,
+    dst: &mut GlesTexture,
+    program: &GlesTexProgram,
+    offset: f32,
+    // Where glass needs the result, in full-size output px; only these parts are blurred.
+    areas: &[Rectangle<i32, Physical>],
+    full: Size<i32, Physical>,
+) -> Result<(), GlesError> {
+    let dst_size = dst.size();
+    let out = Size::<i32, Physical>::from((dst_size.w, dst_size.h));
+    let rect = Rectangle::<i32, Physical>::from_size(out);
+    let (kx, ky) = (out.w as f64 / full.w.max(1) as f64, out.h as f64 / full.h.max(1) as f64);
+    let damage: Vec<Rectangle<i32, Physical>> = areas
+        .iter()
+        .filter_map(|a| {
+            let x0 = ((a.loc.x as f64 * kx).floor() as i32).max(0);
+            let y0 = ((a.loc.y as f64 * ky).floor() as i32).max(0);
+            let x1 = (((a.loc.x + a.size.w) as f64 * kx).ceil() as i32).min(out.w);
+            let y1 = (((a.loc.y + a.size.h) as f64 * ky).ceil() as i32).min(out.h);
+            (x1 > x0 && y1 > y0).then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+        })
+        .collect();
+    if damage.is_empty() {
+        return Ok(());
+    }
+    let halfpixel = [0.5 / dst_size.w as f32, 0.5 / dst_size.h as f32];
+    let mut fb = renderer.bind(dst)?;
+    let mut frame = renderer.render(&mut fb, out, Transform::Normal)?;
+    frame.render_texture_from_to(
+        src,
+        Rectangle::from_size(src.size().to_f64()),
+        rect,
+        &damage,
+        &[],
+        Transform::Normal,
+        1.0,
+        Some(program),
+        &[Uniform::new("halfpixel", halfpixel), Uniform::new("offset", offset)],
+    )?;
+    let _ = frame.finish()?;
+    Ok(())
+}
+
+/// Average brightness of the blurred backdrop under each glass layer surface, sent to its
+/// client (lumen_glass_v1.backdrop).
+fn measure_backdrops(renderer: &mut GlesRenderer, blurred: &GlesTexture, output: &Output, size: Size<i32, Physical>, scale: f64) {
+    use smithay::backend::renderer::ExportMem;
+    let map = layer_map_for_output(output);
+    let tex = blurred.size();
+    let k = tex.w as f64 / size.w.max(1) as f64;
+    for layer in [Layer::Top, Layer::Overlay] {
+        for surface in map.layers_on(layer) {
+            let Some(geo) = map.layer_geometry(surface) else {
+                continue;
+            };
+            // The first region is what content sits on (the bar; a menu's title pill).
+            let regions = crate::handlers::lumen_shell::current_regions(surface.wl_surface());
+            let Some(bbox) = regions.first().map(|r| Rectangle::<i32, smithay::utils::Logical>::new((geo.loc.x + r.x, geo.loc.y + r.y).into(), (r.w, r.h).into())) else {
+                continue;
+            };
+            let p = bbox.to_f64().to_physical(scale * k).to_i32_round::<i32>();
+            let Some(p) = p.intersection(Rectangle::from_size((tex.w, tex.h).into())) else {
+                continue;
+            };
+            let region = Rectangle::<i32, BufferCoord>::new((p.loc.x, p.loc.y).into(), (p.size.w, p.size.h).into());
+            let Ok(mapping) = renderer.copy_texture(blurred, region, Fourcc::Abgr8888) else {
+                continue;
+            };
+            let Ok(bytes) = renderer.map_texture(&mapping) else {
+                continue;
+            };
+            let (mut sum, mut n) = (0u64, 0u64);
+            // Every few pixels is plenty for an average of a blur.
+            for px in bytes.chunks_exact(4).step_by(7) {
+                sum += (px[0] as u64 * 299 + px[1] as u64 * 587 + px[2] as u64 * 114) / 1000;
+                n += 1;
+            }
+            if n > 0 {
+                crate::handlers::lumen_shell::send_backdrop(surface.wl_surface(), (sum / n) as u8);
+            }
+        }
+    }
+}
+
+fn draw_glass(
+    frame: &mut GlesFrame<'_, '_>,
+    blurred: &GlesTexture,
+    program: &GlesTexProgram,
+    region: &GlassRegion,
+    size: Size<i32, Physical>,
+    scale: f64,
+) -> Result<(), GlesError> {
+    draw_glass_alpha(frame, blurred, program, region, size, scale, region.alpha)
+}
+
+fn draw_glass_alpha(
+    frame: &mut GlesFrame<'_, '_>,
+    blurred: &GlesTexture,
+    program: &GlesTexProgram,
+    region: &GlassRegion,
+    size: Size<i32, Physical>,
+    scale: f64,
+    alpha: f32,
+) -> Result<(), GlesError> {
+    let m = &region.material;
+    let s = scale as f32;
+    let pad = ((m.shadow[1] + m.shadow[2].abs()) * s).ceil() as f64 + 2.0;
+    let r = region.rect;
+    let x0 = (r.loc.x - pad).floor().max(0.0);
+    let y0 = (r.loc.y - pad).floor().max(0.0);
+    let x1 = (r.loc.x + r.size.w + pad).ceil().min(size.w as f64);
+    let y1 = (r.loc.y + r.size.h + pad).ceil().min(size.h as f64);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(());
+    }
+    let dst = Rectangle::<i32, Physical>::new((x0 as i32, y0 as i32).into(), ((x1 - x0) as i32, (y1 - y0) as i32).into());
+    let tex = blurred.size();
+    let k = tex.w as f64 / size.w as f64; // texels per output px
+    let src = Rectangle::<f64, BufferCoord>::new((x0 * k, y0 * k).into(), ((x1 - x0) * k, (y1 - y0) * k).into());
+    frame.render_texture_from_to(
+        blurred,
+        src,
+        dst,
+        &[Rectangle::from_size(dst.size)],
+        &[],
+        Transform::Normal,
+        alpha,
+        Some(program),
+        &[
+            Uniform::new("u_tex_size", [tex.w as f32, tex.h as f32]),
+            Uniform::new("u_scale", k as f32),
+            Uniform::new("u_rect", [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]),
+            Uniform::new("u_radius", region.radius as f32),
+            Uniform::new("u_bevel", m.bevel * s),
+            Uniform::new("u_refract", m.refract * s),
+            Uniform::new("u_curve", m.curve),
+            Uniform::new("u_dispersion", m.dispersion),
+            Uniform::new("u_tint", m.tint),
+            Uniform::new("u_rim", m.rim),
+            Uniform::new("u_spec", m.spec),
+            Uniform::new("u_light", [-0.45f32, -1.0]),
+            Uniform::new("u_shadow", [m.shadow[0], m.shadow[1] * s, m.shadow[2] * s]),
+            Uniform::new("u_line", m.line),
+        ],
+    )
+}
+
+/// Fills the output with `tex`, scaled to cover and centred.
+/// Scales `img` to cover w x h and crops the centre.
+fn cover_resize(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    if img.width() == w && img.height() == h {
+        return img;
+    }
+    let k = (w as f64 / img.width() as f64).max(h as f64 / img.height() as f64);
+    let (sw, sh) = (((img.width() as f64) * k).ceil() as u32, ((img.height() as f64) * k).ceil() as u32);
+    let scaled = image::imageops::resize(&img, sw.max(w), sh.max(h), image::imageops::FilterType::Triangle);
+    image::imageops::crop_imm(&scaled, (scaled.width() - w) / 2, (scaled.height() - h) / 2, w, h).to_image()
+}
+
+fn lock_empty_pointer(p: &Pointer) -> bool {
+    matches!(p, Pointer::None)
+}
+
+fn draw_pointer(frame: &mut GlesFrame<'_, '_>, pointer: Pointer, scale: f64) -> Result<(), GlesError> {
+    match pointer {
+        Pointer::None => {}
+        Pointer::Elements(elems) => draw_elements(frame, &elems, scale)?,
+        Pointer::Texture(tex, at) => {
+            let s = tex.size();
+            let dst = Rectangle::<i32, Physical>::new(at, (s.w, s.h).into());
+            frame.render_texture_from_to(&tex, Rectangle::from_size(s.to_f64()), dst, &[Rectangle::from_size(dst.size)], &[], Transform::Normal, 1.0, None, &[])?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scene(
+    frame: &mut GlesFrame<'_, '_>,
+    programs: &Programs,
+    wallpaper: Option<&GlesTexture>,
+    below: &[Elem],
+    windows: &[WindowDraw],
+    size: Size<i32, Physical>,
+    scale: f64,
+    dim: f32,
+) -> Result<(), GlesError> {
+    frame.clear(Color32F::new(0.05, 0.05, 0.06, 1.0), &[Rectangle::from_size(size)])?;
+    if let Some(wp) = wallpaper {
+        draw_cover(frame, wp, size)?;
+    }
+    draw_elements(frame, below, scale)?;
+    if dim > 0.0 {
+        frame.draw_solid(Rectangle::from_size(size), &[Rectangle::from_size(size)], Color32F::new(0.0, 0.0, 0.0, dim))?;
+    }
+    for w in windows {
+        draw_window(frame, programs, w, size, scale)?;
+    }
+    Ok(())
+}
+
+fn draw_cover(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, size: Size<i32, Physical>) -> Result<(), GlesError> {
+    let t = tex.size().to_f64();
+    let (ow, oh) = (size.w as f64, size.h as f64);
+    let k = (t.w / ow).min(t.h / oh);
+    let (sw, sh) = (ow * k, oh * k);
+    let src = Rectangle::<f64, BufferCoord>::new(((t.w - sw) / 2.0, (t.h - sh) / 2.0).into(), (sw, sh).into());
+    let dst = Rectangle::<i32, Physical>::from_size(size);
+    frame.render_texture_from_to(tex, src, dst, &[dst], &[], Transform::Normal, 1.0, None, &[])
+}
+
+fn draw_elements(frame: &mut GlesFrame<'_, '_>, elements: &[Elem], scale: f64) -> Result<(), GlesError> {
+    let scale = Scale::from(scale);
+    for e in elements {
+        let geo = e.geometry(scale);
+        if geo.is_empty() {
+            continue;
+        }
+        e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[])?;
+    }
+    Ok(())
+}
+
+/// Layer surfaces of `which` layers, bottom first.
+fn layers(renderer: &mut GlesRenderer, output: &Output, scale: f64, which: &[Layer]) -> Vec<Elem> {
+    let map = layer_map_for_output(output);
+    let mut out = Vec::new();
+    for &layer in which {
+        // layers_on() yields top-most first.
+        let surfaces: Vec<LayerSurface> = map.layers_on(layer).rev().cloned().collect();
+        for surface in surfaces {
+            let Some(geo) = map.layer_geometry(&surface) else {
+                continue;
+            };
+            let loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale);
+            let mut elems: Vec<Elem> = surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
+            elems.reverse();
+            out.extend(elems);
+        }
+    }
+    out
+}
+
+/// Wallpaper-level layers and windows, bottom first.
+/// One window's surfaces, bottom first, and how to frame them.
+pub struct WindowDraw {
+    elems: Vec<RescaleRenderElement<WinElem>>,
+    /// The window frame (xdg geometry) on the output, physical px.
+    frame: Rectangle<i32, Physical>,
+    /// We round and shadow it: the client draws no shadow margin of its own and is not
+    /// maximised/fullscreen.
+    decorate: bool,
+    focused: bool,
+    alpha: f32,
+    /// Scale applied (open animation, Mission Control): corners shrink with it.
+    k: f64,
+    /// Mission Control: the pointer is over this window's tile.
+    highlight: bool,
+    /// Our title bar for X11 windows without one: its look and, once made, its texture.
+    bar: Option<(crate::titlebar::Look, Option<GlesTexture>)>,
+    /// Where the app asked for blur behind it (ext-background-effect), output px.
+    blur: Vec<(Rectangle<f64, Physical>, f64)>,
+    /// The blurred desktop to draw there.
+    backdrop: Option<GlesTexture>,
+}
+
+/// Window corner radius, logical px (macOS Tahoe: ~16 for plain windows).
+const WINDOW_RADIUS: f64 = 16.0;
+
+impl WindowDraw {
+    fn elems(&self) -> &[RescaleRenderElement<WinElem>] {
+        &self.elems
+    }
+}
+
+/// The blurred desktop under the parts of `w` that asked for it.
+fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
+    let Some(tex) = &w.backdrop else {
+        return Ok(());
+    };
+    for (r, radius) in &w.blur {
+        let region = GlassRegion { rect: *r, radius: *radius, material: Material::BACKDROP, alpha: 1.0 };
+        draw_glass_alpha(frame, tex, &programs.glass, &region, size, scale, w.alpha)?;
+    }
+    Ok(())
+}
+
+/// Blur rects of `window`'s surfaces, in output px, after the window's own scaling about
+/// `centre` by `k`.
+fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, Physical>, centre: Point<i32, Physical>, k: f64, scale: f64) -> Vec<(Rectangle<f64, Physical>, f64)> {
+    use smithay::wayland::compositor::{with_surface_tree_downward, SubsurfaceCachedState, TraversalAction};
+    let Some(root) = smithay::wayland::seat::WaylandFocus::wl_surface(window) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let offset = |states: &smithay::wayland::compositor::SurfaceData, at: Point<i32, smithay::utils::Logical>| {
+        if states.role == Some("subsurface") {
+            at + states.cached_state.get::<SubsurfaceCachedState>().current().location
+        } else {
+            at
+        }
+    };
+    with_surface_tree_downward(
+        &root,
+        Point::<i32, smithay::utils::Logical>::from((0, 0)),
+        |_, states, at| TraversalAction::DoChildren(offset(states, *at)),
+        |_, states, at| {
+            let at = offset(states, *at);
+            // GTK sends its rounded window shape as a stack of rows: one rounded rect, with the
+            // corner radius read off how far the top rows are inset.
+            let rects = crate::handlers::background_effect::blur_rects(states);
+            let Some(bbox) = rects.iter().copied().reduce(|a, b| a.merge(b)) else {
+                return;
+            };
+            let radius = rects.iter().map(|r| (r.loc.x - bbox.loc.x).max(bbox.loc.x + bbox.size.w - r.loc.x - r.size.w)).max().unwrap_or(0);
+            let r = Rectangle::<i32, smithay::utils::Logical>::new(bbox.loc + at, bbox.size).to_f64().to_physical(scale);
+            let c = centre.to_f64();
+            let o = render_loc.to_f64();
+            let loc = Point::<f64, Physical>::from((c.x + (o.x + r.loc.x - c.x) * k, c.y + (o.y + r.loc.y - c.y) * k));
+            out.push((Rectangle::new(loc, (r.size.w * k, r.size.h * k).into()), radius as f64 * scale * k));
+        },
+        |_, _, _| true,
+    );
+    out
+}
+
+fn draw_window(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
+    let sc = Scale::from(scale);
+    if !w.decorate {
+        draw_window_blur(frame, programs, w, size, scale)?;
+        for e in &w.elems {
+            let geo = e.geometry(sc);
+            if !geo.is_empty() {
+                e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[])?;
+            }
+        }
+        return Ok(());
+    }
+    let radius = (WINDOW_RADIUS * scale * w.k) as f32;
+    // Shadow: focused windows lift higher, like macOS.
+    let (layers, offset) = if w.focused {
+        ([0.22f32, 3.0 * scale as f32, 0.45, 34.0 * scale as f32], 14.0 * scale as f32)
+    } else {
+        ([0.18f32, 2.0 * scale as f32, 0.22, 18.0 * scale as f32], 6.0 * scale as f32)
+    };
+    let pad = (layers[3] + offset).ceil() as i32 + 2;
+    let dest = Rectangle::<i32, Physical>::new(
+        (w.frame.loc.x - pad, w.frame.loc.y - pad).into(),
+        (w.frame.size.w + 2 * pad, w.frame.size.h + 2 * pad).into(),
+    );
+    frame.render_pixel_shader_to(
+        &programs.window_shadow,
+        Rectangle::from_size(dest.size.to_f64().to_logical(1.0).to_buffer(1.0, Transform::Normal)),
+        dest,
+        dest.size.to_logical(1).to_buffer(1, Transform::Normal),
+        Some(&[Rectangle::from_size(dest.size)]),
+        w.alpha,
+        &[
+            Uniform::new("u_pad", pad as f32),
+            Uniform::new("u_radius", radius),
+            Uniform::new("u_layers", layers),
+            Uniform::new("u_offset", offset),
+        ],
+    )?;
+    draw_window_blur(frame, programs, w, size, scale)?;
+    for e in &w.elems {
+        let geo = e.geometry(sc);
+        if geo.is_empty() {
+            continue;
+        }
+        let rel = [
+            (w.frame.loc.x - geo.loc.x) as f32,
+            (w.frame.loc.y - geo.loc.y) as f32,
+            w.frame.size.w as f32,
+            w.frame.size.h as f32,
+        ];
+        frame.override_default_tex_program(
+            programs.window_clip.clone(),
+            vec![
+                Uniform::new("u_rect", rel),
+                Uniform::new("u_size", [geo.size.w as f32, geo.size.h as f32]),
+                Uniform::new("u_radius", radius),
+            ],
+        );
+        let r = e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[]);
+        frame.clear_tex_program_override();
+        r?;
+    }
+    if let Some((_, Some(tex))) = &w.bar {
+        let s = tex.size();
+        let h = (s.h as f64 * w.k).round() as i32;
+        let dst = Rectangle::<i32, Physical>::new(w.frame.loc, (w.frame.size.w, h).into());
+        frame.render_texture_from_to(tex, Rectangle::from_size(s.to_f64()), dst, &[Rectangle::from_size(dst.size)], &[], Transform::Normal, w.alpha, None, &[])?;
+    }
+    if w.highlight {
+        let f = w.frame;
+        let t = (3.0 * scale).round() as i32;
+        let g = t;
+        let c = Color32F::new(0.9, 0.9, 0.95, 0.9);
+        for edge in [
+            Rectangle::new((f.loc.x - g - t, f.loc.y - g - t).into(), (f.size.w + 2 * (g + t), t).into()),
+            Rectangle::new((f.loc.x - g - t, f.loc.y + f.size.h + g).into(), (f.size.w + 2 * (g + t), t).into()),
+            Rectangle::new((f.loc.x - g - t, f.loc.y - g).into(), (t, f.size.h + 2 * g).into()),
+            Rectangle::new((f.loc.x + f.size.w + g, f.loc.y - g).into(), (t, f.size.h + 2 * g).into()),
+        ] {
+            frame.draw_solid(edge, &[Rectangle::from_size(edge.size)], c)?;
+        }
+    }
+    Ok(())
+}
+
+fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scale: f64) -> (Vec<Elem>, Vec<WindowDraw>) {
+    let below = layers(renderer, output, scale, &[Layer::Background, Layer::Bottom]);
+    let mut out = Vec::new();
+    let focused = state.focused_surface();
+    let mut animating = false;
+    let output_loc = state.space.output_geometry(output).map(|g| g.loc).unwrap_or_default();
+    // Windows in the space, then minimised ones still shrinking into the dock (on top).
+    let mut windows: Vec<(smithay::desktop::Window, Point<i32, smithay::utils::Logical>)> =
+        state.space.elements().filter_map(|w| Some((w.clone(), state.space.element_location(w)?))).collect();
+    for (w, loc) in &state.minimized {
+        if crate::wm::genie_progress(w).is_some_and(|p| p < 1.0) {
+            windows.push((w.clone(), *loc));
+        }
+    }
+    // Where windows go when minimised: their dock icon, else the middle of the dock (or the
+    // bottom of the screen).
+    let icon_target = |window: &smithay::desktop::Window| -> Option<Point<f64, smithay::utils::Logical>> {
+        let surface = smithay::wayland::seat::WaylandFocus::wl_surface(window)?;
+        let (dock, rect) = state.shell.toplevels.iter().find(|t| t.surface == *surface)?.icon.clone()?;
+        let map = smithay::desktop::layer_map_for_output(output);
+        let layer = map.layer_for_surface(&dock, smithay::desktop::WindowSurfaceType::TOPLEVEL)?;
+        let g = map.layer_geometry(layer)?;
+        Some(Point::from(((g.loc.x + rect.loc.x) as f64 + rect.size.w as f64 / 2.0, (g.loc.y + rect.loc.y) as f64 + rect.size.h as f64 / 2.0)))
+    };
+    let dock_target = {
+        let map = smithay::desktop::layer_map_for_output(output);
+        let og = state.space.output_geometry(output).unwrap_or_default();
+        let t = map.layers()
+            .find(|l| l.namespace() == "lumen-dock")
+            .and_then(|l| map.layer_geometry(l))
+            .map(|g| Point::<f64, smithay::utils::Logical>::from((g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 * 0.7)))
+            .unwrap_or_else(|| Point::from((og.size.w as f64 / 2.0, og.size.h as f64 - 30.0)));
+        t
+    };
+    let p = state.overview.as_ref().map(|o| o.progress()).unwrap_or(0.0);
+    animating |= state.overview.as_ref().is_some_and(|o| o.moving());
+    let slots = if p > 0.0 { state.overview_slots(output) } else { Vec::new() };
+    let hovered = if p > 0.98 { state.overview_hit(state.seat.get_pointer().unwrap().current_location()) } else { None };
+    let bar_hover = state.titlebar_under(state.seat.get_pointer().unwrap().current_location());
+    for (window, loc) in windows {
+        let geo = window.geometry();
+        let render_loc = (loc - geo.loc - output_loc).to_physical_precise_round(scale);
+        let t = crate::wm::win_state(&window, |s| s.opened.map(|o| o.elapsed().as_secs_f64() / crate::wm::anim_slow())).unwrap_or(crate::wm::OPEN_SECS);
+        let (k, alpha) = crate::wm::open_anim(t);
+        animating |= t < crate::wm::OPEN_SECS;
+        let mut frame: Rectangle<i32, Physical> = Rectangle::<i32, smithay::utils::Logical>::new(loc - output_loc, geo.size).to_physical_precise_round(scale);
+        let x11_focused = window.x11_surface().is_some_and(|x| {
+            matches!(state.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::focus::KbFocus::X11(f)) if f == *x)
+        });
+        let bar = crate::titlebar::has_bar(&window).then(|| {
+            let h = (crate::titlebar::HEIGHT * scale).round() as i32;
+            frame.loc.y -= h;
+            frame.size.h += h;
+            let hover = bar_hover.as_ref().is_some_and(|(w, p)| *w == window && *p != crate::titlebar::Part::Bar);
+            let look = crate::titlebar::Look {
+                title: crate::titlebar::title(&window),
+                width: frame.size.w.max(1) as u32,
+                height: h.max(1) as u32,
+                scale_milli: (scale * 1000.0).round() as u32,
+                focused: x11_focused || window.toplevel().is_some_and(|t| Some(t.wl_surface()) == focused.as_ref()),
+                hover,
+            };
+            (look, None)
+        });
+        let mut k = k;
+        let mut alpha = alpha;
+        let mut render_loc = render_loc;
+        let mut highlight = false;
+        // Minimise / restore: shrink towards the dock and fade.
+        if let Some(g) = crate::wm::genie_progress(&window) {
+            animating = true;
+            let f = frame.to_f64();
+            let (cx, cy) = (f.loc.x + f.size.w / 2.0, f.loc.y + f.size.h / 2.0);
+            let target = icon_target(&window).unwrap_or(dock_target).to_physical(scale);
+            let shift = Point::<i32, Physical>::from((((target.x - cx) * g).round() as i32, ((target.y - cy) * g).round() as i32));
+            render_loc += shift;
+            frame.loc += shift;
+            k *= 1.0 - 0.92 * g;
+            alpha *= (1.0 - 0.85 * g) as f32;
+        }
+        // Mission Control: glide from where the window is to its tile.
+        if let Some((_, slot)) = slots.iter().find(|(w, _)| *w == window) {
+            let slot = slot.to_physical(scale);
+            let f = frame.to_f64();
+            let (cx, cy) = (f.loc.x + f.size.w / 2.0, f.loc.y + f.size.h / 2.0);
+            let (tx, ty) = (slot.loc.x + slot.size.w / 2.0, slot.loc.y + slot.size.h / 2.0);
+            let shift = Point::<i32, Physical>::from((((tx - cx) * p).round() as i32, ((ty - cy) * p).round() as i32));
+            render_loc += shift;
+            frame.loc += shift;
+            let tk = (slot.size.w / f.size.w.max(1.0)).min(1.0);
+            k *= 1.0 + (tk - 1.0) * p;
+            highlight = p > 0.98 && hovered.as_ref() == Some(&window);
+        }
+        // Scale about the frame's centre.
+        let centre = frame.loc + frame.size.downscale(2).to_point();
+        let elems: Vec<Elem> = window.render_elements(renderer, render_loc, Scale::from(scale), alpha);
+        let elems: Vec<RescaleRenderElement<WinElem>> =
+            elems.into_iter().rev().map(|e| RescaleRenderElement::from_element(WinElem::Surface(e), centre, k)).collect();
+        if k != 1.0 {
+            let w = (frame.size.w as f64 * k).round() as i32;
+            let h = (frame.size.h as f64 * k).round() as i32;
+            frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
+        }
+        let toplevel = window.toplevel();
+        let tiled = toplevel.is_some_and(|t| {
+            let st = t.current_state().states;
+            st.contains(XdgState::Maximized) || st.contains(XdgState::Fullscreen)
+        });
+        // A client with its own shadow margin (libadwaita/GTK CSD) already rounds and shadows itself.
+        // Its root surface then has a margin around the frame. Subsurfaces outside the frame (the
+        // title bar and resize borders of sctk's frame, as in alacritty) give a negative offset.
+        let own_shadow = geo.loc.x > 0 || geo.loc.y > 0;
+        let is_focused = toplevel.is_some_and(|t| Some(t.wl_surface()) == focused.as_ref()) || x11_focused;
+                let blur = window_blur_rects(&window, render_loc, centre, k, scale);
+        out.push(WindowDraw { elems, frame, decorate: !tiled && !own_shadow, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None });
+    }
+    // Windows that just closed: their last picture shrinks a little and fades.
+    state.closing.borrow_mut().retain(|c| c.progress().is_some());
+    for c in state.closing.borrow().iter() {
+        let Some(t) = c.progress() else {
+            continue;
+        };
+        animating = true;
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        let k = 1.0 - 0.08 * e;
+        let alpha = (1.0 - e) as f32;
+        let mut frame: Rectangle<i32, Physical> = Rectangle::<i32, smithay::utils::Logical>::new(c.loc - output_loc, c.geo.size).to_physical_precise_round(scale);
+        let bar = c.bar.as_ref().map(|title| {
+            let h = (crate::titlebar::HEIGHT * scale).round() as i32;
+            frame.loc.y -= h;
+            frame.size.h += h;
+            let look = crate::titlebar::Look {
+                title: title.clone(),
+                width: frame.size.w.max(1) as u32,
+                height: h.max(1) as u32,
+                scale_milli: (scale * 1000.0).round() as u32,
+                focused: c.focused,
+                hover: false,
+            };
+            (look, None)
+        });
+        let centre = frame.loc + frame.size.downscale(2).to_point();
+        let origin = c.loc - c.geo.loc - output_loc;
+        let elems: Vec<RescaleRenderElement<WinElem>> = c
+            .snaps
+            .iter()
+            .map(|s| {
+                let at = (origin + s.offset).to_f64().to_physical(scale);
+                let el = smithay::backend::renderer::element::texture::TextureRenderElement::from_static_texture(
+                    s.id.clone(),
+                    c.ctx.clone(),
+                    at,
+                    s.texture.clone(),
+                    s.scale,
+                    s.transform,
+                    Some(alpha),
+                    None,
+                    Some(s.size),
+                    None,
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                );
+                RescaleRenderElement::from_element(WinElem::Snap(el), centre, k)
+            })
+            .collect();
+        let w = (frame.size.w as f64 * k).round() as i32;
+        let h = (frame.size.h as f64 * k).round() as i32;
+        frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
+        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None });
+    }
+    state.animating.set(animating);
+    (below, out)
+}
+
+/// Where glass goes on `output`: the regions top/overlay layer surfaces declared through
+/// lumen_glass_v1, plus the built-in demo bar and dock when asked for and no client has one.
+pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassRegion> {
+    let map = layer_map_for_output(output);
+    let mut out = Vec::new();
+    let mut has_bar = false;
+    let mut has_dock = false;
+    for layer in [Layer::Top, Layer::Overlay] {
+        for surface in map.layers_on(layer).rev() {
+            let Some(geo) = map.layer_geometry(surface) else {
+                continue;
+            };
+            let regions = crate::handlers::lumen_shell::current_regions(surface.wl_surface());
+            if regions.is_empty() {
+                continue;
+            }
+            let anchor = surface.cached_state().anchor;
+            has_bar |= anchor.contains(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            has_dock |= anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::LEFT | Anchor::RIGHT);
+            for r in regions {
+                let rect = Rectangle::<f64, smithay::utils::Logical>::new(
+                    ((geo.loc.x + r.x) as f64, (geo.loc.y + r.y) as f64).into(),
+                    (r.w as f64, r.h as f64).into(),
+                )
+                .to_physical(scale);
+                out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: 1.0 });
+            }
+        }
+    }
+    if state.config.demo {
+        let size = output.current_mode().map(|m| m.size).unwrap_or_default();
+        let s = scale;
+        if !has_bar {
+            out.insert(0, GlassRegion {
+                rect: Rectangle::new((0.0, 0.0).into(), (size.w as f64, 30.0 * s).into()),
+                radius: 0.0,
+                material: Material::BAR,
+                alpha: 1.0,
+            });
+        }
+        if !has_dock {
+            // macOS dock proportions: 48 pt tiles, ~9.5 pt padding, concentric corners, 8 pt gap.
+            let (icon, pad, count) = (48.0, 9.5, 12.0);
+            let h = icon + 2.0 * pad;
+            let w = count * (icon + 6.0) + 2.0 * pad;
+            let radius = 0.2237 * icon + pad;
+            out.push(GlassRegion {
+                rect: Rectangle::new(
+                    ((size.w as f64 - w * s) / 2.0, size.h as f64 - (h + 8.0) * s).into(),
+                    (w * s, h * s).into(),
+                ),
+                radius: radius * s,
+                material: Material::SLAB,
+                alpha: 1.0,
+            });
+        }
+    }
+    out
+}
+
+/// GNOME's wallpaper for the current colour scheme (picture-uri-dark when dark).
+fn gnome_wallpaper() -> Option<std::path::PathBuf> {
+    let get = |key: &str| -> Option<String> {
+        let o = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.background", key]).output().ok()?;
+        let v = String::from_utf8(o.stdout).ok()?;
+        let v = v.trim().trim_matches('\'');
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    let dark = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+        .ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("dark"));
+    let uri = if dark { get("picture-uri-dark").or_else(|| get("picture-uri")) } else { get("picture-uri") }?;
+    let path = uri.strip_prefix("file://").unwrap_or(&uri);
+    let path = percent_decode(path);
+    Some(path.into())
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Loads an image; formats the image crate lacks (JPEG XL, …) go through djxl or magick into a
+/// PNG cached under ~/.cache/lumen.
+fn load_image(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+    if let Ok(img) = image::open(path) {
+        return Ok(img.to_rgba8());
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))
+        .ok_or("no cache dir")?
+        .join("lumen");
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let stem = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let png = cache.join(format!("{stem}.png"));
+    let fresh = |p: &std::path::Path| {
+        let m = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        matches!((m(p), m(path)), (Some(a), Some(b)) if a >= b)
+    };
+    if !fresh(&png) {
+        let ok = std::process::Command::new("djxl").arg(path).arg(&png).output().is_ok_and(|o| o.status.success())
+            || std::process::Command::new("magick").arg(path).arg(&png).output().is_ok_and(|o| o.status.success());
+        if !ok {
+            return Err("could not decode (tried image, djxl, magick)".into());
+        }
+    }
+    image::open(&png).map(|i| i.to_rgba8()).map_err(|e| e.to_string())
+}
+
+/// A colourful wallpaper with hard edges, so the bend and frost are easy to see.
+fn demo_wallpaper() -> image::RgbaImage {
+    let (w, h) = (1920u32, 1200u32);
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+        let blob = |cx: f32, cy: f32, r: f32| {
+            let d = ((fx - cx).powi(2) + ((fy - cy) * 0.625).powi(2)).sqrt();
+            (1.0 - (d / r).min(1.0)).powf(1.5)
+        };
+        let a = blob(0.25, 0.35, 0.45);
+        let b = blob(0.75, 0.6, 0.5);
+        let c = blob(0.55, 0.15, 0.3);
+        let mut col = [
+            0.08 + 0.9 * a + 0.2 * c,
+            0.06 + 0.35 * b + 0.6 * c,
+            0.20 + 0.25 * a + 0.85 * b,
+        ];
+        // A grid of thin lines and some bars: the bend shows as curved lines.
+        let gx = (x % 96) < 2 || (y % 96) < 2;
+        if gx {
+            col = [col[0] * 0.5 + 0.5, col[1] * 0.5 + 0.5, col[2] * 0.5 + 0.5];
+        }
+        if (y / 24) % 9 == 4 && (x / 160) % 2 == 0 {
+            col = [0.95, 0.95, 0.92];
+        }
+        let px = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+        image::Rgba([px(col[0]), px(col[1]), px(col[2]), 255])
+    })
+}

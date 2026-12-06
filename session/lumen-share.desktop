@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AirDrop
+GenericName=Send to a device nearby
+Comment=Send files to phones and computers nearby (LocalSend)
+Exec=lumen-share %F
+Icon=network-wireless
+Terminal=false
+NoDisplay=true
+OnlyShowIn=Lumen;
+MimeType=application/octet-stream;image/jpeg;image/png;image/heic;image/x-sony-arw;video/mp4;video/quicktime;application/pdf;text/plain;application/zip;audio/mpeg;

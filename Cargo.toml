@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/lumen-comp", "crates/lumen-protocols", "crates/lumen-shell"]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

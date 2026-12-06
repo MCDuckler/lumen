@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="lumen_shell_v1">
+  <copyright>
+    Copyright 2026 the Lumen authors. MIT license.
+  </copyright>
+
+  <interface name="lumen_glass_manager_v1" version="2">
+    <description summary="Liquid Glass behind client surfaces">
+      Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
+      compositor draws the glass from the live scene behind the surface; the client draws only
+      its content, with transparency where the glass should show.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="get_glass">
+      <description summary="glass for a surface">
+        At most one lumen_glass_v1 per surface; a second one is a protocol error.
+      </description>
+      <arg name="id" type="new_id" interface="lumen_glass_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <enum name="error">
+      <entry name="already_has_glass" value="0"/>
+    </enum>
+  </interface>
+
+  <interface name="lumen_glass_v1" version="2">
+    <description summary="glass regions of one surface">
+      Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
+      surface-local, in logical pixels.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="remove all glass from the surface"/>
+    </request>
+
+    <enum name="material">
+      <entry name="slab" value="0" summary="floating glass: dock, menu, popover; bent rim, shadow"/>
+      <entry name="bar" value="1" summary="glass along a screen edge: menu bar; shallow, no shadow"/>
+      <entry name="clear" value="2" summary="barely tinted control glass"/>
+    </enum>
+
+    <request name="clear">
+      <description summary="drop all pending regions"/>
+    </request>
+
+    <request name="add_region">
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="radius" type="uint" summary="corner radius, logical px"/>
+      <arg name="material" type="uint" enum="material"/>
+    </request>
+
+    <event name="backdrop" since="2">
+      <description summary="how bright the scene behind the glass is">
+        Average brightness of what the glass shows (the blurred scene behind it), 0 = black,
+        255 = white. Sent when it changes noticeably, so content on the glass can switch
+        between light and dark (as the macOS menu bar does).
+      </description>
+      <arg name="luma" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="lumen_shell_v1" version="3">
+    <description summary="shell state for the menu bar and dock">
+      Bound by Lumen's own shell clients. On bind the compositor sends a toplevel_added for
+      every window and an active event, then keeps them current.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <event name="toplevel_added">
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="toplevel_changed">
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="toplevel_removed">
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="active">
+      <description summary="the focused window changed; id 0 means none"/>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <request name="activate">
+      <description summary="raise and focus a window"/>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="set_icon_rect" since="2">
+      <description summary="where a window's dock icon is">
+        The rectangle, in the given surface's local coordinates, of the dock icon that stands
+        for window id. Minimise animates the window into it. A zero size forgets it.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="id" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <enum name="action" since="3">
+      <entry name="close" value="0"/>
+      <entry name="minimize" value="1"/>
+      <entry name="zoom" value="2"/>
+      <entry name="fullscreen" value="3"/>
+      <entry name="hide_app" value="4" summary="minimise every window of the app"/>
+      <entry name="quit_app" value="5" summary="ask every window of the app to close"/>
+      <entry name="front" value="6" summary="raise every window of the app"/>
+      <entry name="undo" value="10"/>
+      <entry name="redo" value="11"/>
+      <entry name="cut" value="12"/>
+      <entry name="copy" value="13"/>
+      <entry name="paste" value="14"/>
+      <entry name="select_all" value="15"/>
+      <entry name="find" value="16"/>
+      <entry name="new_tab" value="17"/>
+    </enum>
+
+    <request name="window_action" since="3">
+      <description summary="a menu-bar command for a window">
+        Window commands act on window id; edit commands focus it and send it the usual
+        shortcut (Ctrl+C for copy and so on).
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="action" type="uint" enum="action"/>
+    </request>
+  </interface>
+</protocol>

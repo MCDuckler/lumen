@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Starts a Lumen desktop session (run by the display manager from lumen.desktop, or from a text
+# console). Logs go to ~/.local/state/lumen/session.log.
+set -u
+LUMEN_DIR="${LUMEN_DIR:-$HOME/IdeaProjects/lumen}"
+BIN="$LUMEN_DIR/target/release/lumen-comp"
+[ -x "$BIN" ] || BIN="$LUMEN_DIR/target/debug/lumen-comp"
+
+export XDG_CURRENT_DESKTOP=Lumen
+export XDG_SESSION_DESKTOP=lumen
+export XDG_SESSION_TYPE=wayland
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM="wayland;xcb"
+export ELECTRON_OZONE_PLATFORM_HINT=auto
+export _JAVA_AWT_WM_NONREPARENTING=1
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lumen"
+mkdir -p "$LOG_DIR"
+[ -f "$LOG_DIR/session.log" ] && mv -f "$LOG_DIR/session.log" "$LOG_DIR/session.log.old"
+
+# Session helpers that live in other projects, when installed: Photoshopper's SD-card banner.
+EXTRA=()
+command -v photoshopper >/dev/null && EXTRA+=(--spawn "photoshopper --watch")
+
+SCALE="${LUMEN_SCALE:-1.25}"
+# Portals, D-Bus-activated apps and systemd user units need to know about our displays.
+exec "$BIN" --backend udev --scale "$SCALE" --shell \
+  --spawn "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE" \
+  "${EXTRA[@]}" "$@" >"$LOG_DIR/session.log" 2>&1

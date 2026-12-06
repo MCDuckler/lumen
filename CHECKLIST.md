@@ -1,0 +1,83 @@
+# Lumen hardware checklist
+
+One console run covers everything below that has only been tested headless or nested.
+
+    Ctrl+Alt+F3, log in, then:
+    ~/IdeaProjects/lumen/tools/tty-run.sh 300
+
+Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
+(including `profile: N frames/s` lines every 5 s).
+
+## Activities (Super)
+- [ ] Tap Super: windows glide into a grid, search pill appears.
+- [ ] Type: results drop down; Return launches; Escape clears, Escape again closes.
+- [ ] Click a window: it comes forward, Activities closes.
+- [ ] Push the pointer into the top-left corner: opens once; again only after leaving the corner.
+- [ ] Double-tap Super quickly: reverses smoothly.
+- [ ] Three-finger swipe up / down.
+
+## App switcher (Super+Tab)
+- [ ] Super+Tab, let go fast: switches to the previous app without the panel showing.
+- [ ] Hold Super, Tab several times: panel shows, selection moves; Shift+Tab goes back.
+- [ ] Q while holding: quits the selected app. Escape cancels.
+
+## Menu bar
+- [ ] Click File / Edit / Window / the app name: glass menu under the title.
+- [ ] With a menu open, slide across the bar: menus switch.
+- [ ] Edit › Copy / Paste in a text field; in Alacritty (should not interrupt).
+- [ ] Window › Zoom; Window › Minimize.
+- [ ] Super+C / Super+V / Super+Z in an app.
+- [ ] Over a light window under the bar: bar text turns dark.
+
+## Dock
+- [ ] Press an icon: sinks; release elsewhere: nothing.
+- [ ] Right-click an icon: menu with its windows, New Window, Keep in Dock, Hide, Quit.
+- [ ] Untick Keep in Dock: icon leaves the dock within a second (list now in ~/.config/lumen/dock.conf).
+- [ ] Minimise (Super+M): window shrinks into its own icon; click the icon: grows back.
+
+## Windows
+- [ ] Alacritty has Lumen's title bar; drag, close, minimise, zoom buttons work.
+- [ ] Drag a window to the left / right edge: glass preview, let go: half screen.
+- [ ] Drag it to the menu bar: fills the screen.
+- [ ] Drag a tiled window away: old size back, under the pointer.
+- [ ] Close a window: quick fade.
+- [ ] Nautilus sidebar shows the blurred wallpaper.
+
+## Keys and HUD
+- [ ] Volume up/down/mute keys: glass HUD top right, level moves, fades out.
+- [ ] Brightness keys: screen changes, HUD shows.
+- [ ] Keyboard backlight keys (if the laptop has them).
+
+## Control Center, notifications, calendar
+- [ ] Control Center opens on every click, sliders follow the finger, no snap-back.
+- [ ] `notify-send hi`: banner; hover shows the ×.
+- [ ] Click the clock: calendar with Notifications below; Clear empties it.
+
+## Settings
+- [ ] Lumen Settings: tap-to-click, natural scrolling, pointer speed change the touchpad.
+
+## Lock
+- [ ] Super+L locks; password unlocks.
+- [ ] Music playing while locked: Now Playing card under the clock; its ⏮ ⏯ ⏭ work; media keys too.
+
+## AirDrop (LocalSend on the phone, same Wi-Fi; port 53317 open if a firewall runs)
+- [ ] Phone's LocalSend lists this laptop; send a photo: Accept / Decline banner; Accept: in ~/Downloads, banner with Show.
+- [ ] Send a text from the phone: banner with Copy.
+- [ ] `lumen-share ~/Pictures/some.jpg`: sheet lists the phone; click: ring fills, "Sent", phone has it.
+- [ ] Super+Shift+3 screenshot: banner has Share; opens the sheet.
+- [ ] Control Center › AirDrop off: phone no longer sees the laptop; on again: it does.
+
+## Tray and media
+- [ ] An app with a tray icon (Desk, Photoshopper tray, Discord…): icon left of Control Center; click: its menu; an entry works.
+- [ ] Control Center Now Playing tile; media keys play/pause/next.
+
+## Photoshopper (after photo-edit/deploy/lumen/install.sh)
+- [ ] Activities › Photoshopper: own window, "Photoshopper" in the menu bar and dock.
+- [ ] Camera SD card in: "N new photos" banner; Import imports; Open opens the import page.
+
+## WetOwl desk
+- [ ] Listen tab: Play the shelf; scrubber drag; Space / ← → / ⌘← ⌘→; click an Up next row.
+
+## Still needs you at the hardware
+- HDMI monitor on the NVIDIA GPU.
+- Screen sharing (needs xdg-desktop-portal-wlr + session/install.sh).

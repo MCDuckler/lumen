@@ -1,0 +1,115 @@
+//! ext-background-effect-v1: apps ask for blur behind parts of their windows (GTK 4.24 turns a
+//! CSS `backdrop-filter: blur()` over a transparent window into this). The region is
+//! double-buffered surface state; the renderer draws the blurred wallpaper behind it.
+
+use smithay::{
+    reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource},
+    utils::{Logical, Rectangle},
+    wayland::compositor::{self, Cacheable, RectangleKind},
+};
+use wayland_protocols::ext::background_effect::v1::server::{
+    ext_background_effect_manager_v1::{self, Capability, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+};
+use wayland_server::protocol::wl_surface::WlSurface;
+
+use crate::Lumen;
+
+/// The blur region of a surface, surface-local. Empty = no blur.
+#[derive(Debug, Default, Clone)]
+pub struct BlurRegion {
+    pub rects: Vec<(RectangleKind, Rectangle<i32, Logical>)>,
+}
+
+impl Cacheable for BlurRegion {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        self.clone()
+    }
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        *into = self;
+    }
+}
+
+/// Blur rectangles of a surface from its state (added ones only; cut-outs are rare and
+/// ignored). Takes the state, not the surface: callers walk surface trees, which hold it.
+pub fn blur_rects(s: &compositor::SurfaceData) -> Vec<Rectangle<i32, Logical>> {
+    s.cached_state
+        .get::<BlurRegion>()
+        .current()
+        .rects
+        .iter()
+        .filter(|(k, _)| matches!(k, RectangleKind::Add))
+        .map(|(_, r)| *r)
+        .collect()
+}
+
+pub fn init(dh: &DisplayHandle) {
+    dh.create_global::<Lumen, ExtBackgroundEffectManagerV1, _>(1, ());
+}
+
+impl GlobalDispatch<ExtBackgroundEffectManagerV1, ()> for Lumen {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<ExtBackgroundEffectManagerV1>, _: &(), init: &mut DataInit<'_, Self>) {
+        let m = init.init(resource, ());
+        m.capabilities(Capability::Blur);
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Lumen {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        manager: &ExtBackgroundEffectManagerV1,
+        request: ext_background_effect_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let ext_background_effect_manager_v1::Request::GetBackgroundEffect { id, surface } = request {
+            let taken = compositor::with_states(&surface, |s| {
+                s.data_map.insert_if_missing(|| std::cell::Cell::new(false));
+                s.data_map.get::<std::cell::Cell<bool>>().unwrap().replace(true)
+            });
+            if taken {
+                manager.post_error(ext_background_effect_manager_v1::Error::BackgroundEffectExists, "surface already has a background effect");
+                return;
+            }
+            init.init(id, surface);
+        }
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectSurfaceV1, WlSurface> for Lumen {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        effect: &ExtBackgroundEffectSurfaceV1,
+        request: ext_background_effect_surface_v1::Request,
+        surface: &WlSurface,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_background_effect_surface_v1::Request::SetBlurRegion { region } => {
+                if !surface.is_alive() {
+                    effect.post_error(ext_background_effect_surface_v1::Error::SurfaceDestroyed, "surface destroyed");
+                    return;
+                }
+                let rects = region.map(|r| compositor::get_region_attributes(&r).rects).unwrap_or_default();
+                compositor::with_states(surface, |s| {
+                    s.cached_state.get::<BlurRegion>().pending().rects = rects;
+                });
+            }
+            ext_background_effect_surface_v1::Request::Destroy => {
+                if surface.is_alive() {
+                    compositor::with_states(surface, |s| {
+                        s.cached_state.get::<BlurRegion>().pending().rects.clear();
+                        if let Some(c) = s.data_map.get::<std::cell::Cell<bool>>() {
+                            c.set(false);
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}

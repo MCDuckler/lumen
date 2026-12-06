@@ -1,0 +1,16 @@
+[package]
+name = "lumen-protocols"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+server = ["dep:wayland-server"]
+client = ["dep:wayland-client"]
+
+[dependencies]
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+wayland-server = { version = "0.31", optional = true }
+wayland-client = { version = "0.31", optional = true }
+bitflags = "2"

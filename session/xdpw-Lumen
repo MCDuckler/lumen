@@ -1,0 +1,4 @@
+# xdg-desktop-portal-wlr under Lumen: share the (first) screen without a picker for now.
+[screencast]
+chooser_type=none
+max_fps=60

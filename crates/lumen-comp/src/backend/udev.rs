@@ -1,0 +1,390 @@
+//! Real session backend: a logind seat via libseat, input via libinput, outputs via KMS on the
+//! primary GPU. Each output gets a GBM swapchain the frame pipeline renders into; frames are drawn
+//! only when something changed (`Lumen::queue_redraw`) and paced by vblank.
+//!
+//! Single GPU for now: outputs wired to another GPU (e.g. an NVIDIA HDMI port on a hybrid laptop)
+//! are not driven yet.
+//!
+//! Safety: Ctrl+Alt+Backspace quits, Ctrl+Alt+F1..F12 switch VTs, and `--exit-after SECS` quits
+//! on a timer, for first runs.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+use smithay::{
+    backend::{
+        allocator::{
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            Fourcc,
+        },
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
+        egl::{EGLContext, EGLDisplay},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{gles::GlesRenderer, Bind},
+        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        udev::{all_gpus, primary_gpu},
+    },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{
+        calloop::{
+            ping::make_ping,
+            timer::{TimeoutAction, Timer},
+            EventLoop,
+        },
+        drm::control::{connector, crtc, Device as ControlDevice, ModeTypeFlags},
+        input::Libinput,
+        rustix::fs::OFlags,
+    },
+    utils::{DeviceFd, Transform},
+};
+
+use crate::{render::Pipeline, CalloopData, Lumen};
+
+struct Head {
+    crtc: crtc::Handle,
+    output: Output,
+    surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Option<smithay::desktop::utils::OutputPresentationFeedback>>,
+    pipeline: Pipeline,
+    /// A frame is queued and its vblank has not come yet.
+    pending: bool,
+}
+
+struct Udev {
+    session: LibSeatSession,
+    drm: DrmDevice,
+    renderer: GlesRenderer,
+    heads: Vec<Head>,
+    libinput: Libinput,
+    active: bool,
+    /// The displays are off (DPMS) because of idle.
+    blanked: bool,
+    /// LUMEN_PROFILE: frames drawn and time spent since the last report.
+    stats: Option<(std::time::Instant, u32, f64)>,
+}
+
+impl Udev {
+    fn render(&mut self, state: &mut Lumen, i: usize) {
+        if !self.active || !self.drm.is_active() {
+            return;
+        }
+        let head = &mut self.heads[i];
+        if head.pending {
+            return;
+        }
+        let (mut dmabuf, _age) = match head.surface.next_buffer() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("next_buffer on {}: {e}", head.output.name());
+                return;
+            }
+        };
+        {
+            let mut fb = match self.renderer.bind(&mut dmabuf) {
+                Ok(fb) => fb,
+                Err(e) => {
+                    tracing::warn!("bind: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = head.pipeline.render_output(&mut self.renderer, &mut fb, state, &head.output) {
+                tracing::error!("render {}: {e}", head.output.name());
+                return;
+            }
+            super::after_render(state, &mut self.renderer, &fb, &head.output, false);
+        }
+        let feedback = super::take_feedback(state, &head.output);
+        match head.surface.queue_buffer(None, None, Some(feedback)) {
+            Ok(()) => head.pending = true,
+            // Switching to another VT revokes DRM access a moment before the pause event
+            // arrives: that refusal is expected, not a fault.
+            Err(e) if e.to_string().contains("Permission denied") => {
+                tracing::info!("page flip refused on {} (VT switch in progress)", head.output.name())
+            }
+            Err(e) => tracing::warn!("queue_buffer on {}: {e}", head.output.name()),
+        }
+    }
+
+    /// Renders every output that is not waiting for a vblank, if anything changed.
+    fn render_idle(&mut self, state: &mut Lumen) {
+        if let Some(vt) = state.vt_request.take() {
+            if let Err(e) = self.session.change_vt(vt) {
+                tracing::warn!("change_vt {vt}: {e}");
+            }
+            return;
+        }
+        if state.screen_off != self.blanked && self.active {
+            self.blanked = state.screen_off;
+            for head in &mut self.heads {
+                if self.blanked {
+                    if let Err(e) = head.surface.surface().clear() {
+                        tracing::warn!("display off {}: {e}", head.output.name());
+                    }
+                } else {
+                    // The next queued frame turns the display back on.
+                    head.surface.reset_buffers();
+                }
+                head.pending = false;
+            }
+            state.needs_redraw = !self.blanked;
+        }
+        if self.blanked || !(state.needs_redraw || state.animating.get()) || !self.active {
+            return;
+        }
+        state.needs_redraw = false;
+        let t0 = std::time::Instant::now();
+        for i in 0..self.heads.len() {
+            self.render(state, i);
+        }
+        self.count(t0);
+    }
+
+    /// LUMEN_PROFILE: how often we draw and what it costs on the CPU side, every 5 s (a still
+    /// desktop should be near 1 frame/s: the clock).
+    fn count(&mut self, t0: std::time::Instant) {
+        if let Some((since, frames, ms)) = &mut self.stats {
+            *frames += 1;
+            *ms += t0.elapsed().as_secs_f64() * 1000.0;
+            if since.elapsed().as_secs_f64() >= 5.0 {
+                let secs = since.elapsed().as_secs_f64();
+                tracing::info!("profile: {:.1} frames/s, {:.2} ms CPU per frame", *frames as f64 / secs, *ms / (*frames).max(1) as f64);
+                *since = std::time::Instant::now();
+                *frames = 0;
+                *ms = 0.0;
+            }
+        }
+    }
+
+    fn vblank(&mut self, state: &mut Lumen, crtc: crtc::Handle, meta: Option<smithay::backend::drm::DrmEventMetadata>) {
+        let Some(i) = self.heads.iter().position(|h| h.crtc == crtc) else {
+            return;
+        };
+        let head = &mut self.heads[i];
+        match head.surface.frame_submitted() {
+            Ok(Some(Some(mut feedback))) => {
+                use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+                use smithay::wayland::presentation::Refresh;
+                let refresh = head
+                    .output
+                    .current_mode()
+                    .filter(|m| m.refresh > 0)
+                    .map(|m| Refresh::fixed(std::time::Duration::from_nanos(1_000_000_000_000 / m.refresh as u64)))
+                    .unwrap_or(Refresh::Unknown);
+                let (time, seq, hw) = match meta {
+                    Some(smithay::backend::drm::DrmEventMetadata { time: smithay::backend::drm::DrmEventTime::Monotonic(t), sequence }) => {
+                        (t, sequence as u64, Kind::HwClock | Kind::HwCompletion)
+                    }
+                    _ => (smithay::utils::Clock::<smithay::utils::Monotonic>::new().now().into(), 0, Kind::empty()),
+                };
+                feedback.presented::<_, smithay::utils::Monotonic>(time, refresh, seq, Kind::Vsync | hw);
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("frame_submitted: {e}"),
+        }
+        head.pending = false;
+        let output = head.output.clone();
+        super::post_frame(state, &output);
+        if !self.blanked && (state.needs_redraw || state.animating.get()) {
+            state.needs_redraw = false;
+            let t0 = std::time::Instant::now();
+            for i in 0..self.heads.len() {
+                self.render(state, i);
+            }
+            self.count(t0);
+        }
+    }
+}
+
+pub fn init(
+    event_loop: &mut EventLoop<CalloopData>,
+    data: &mut CalloopData,
+    scale: f64,
+    exit_after: Option<f64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let display_handle = data.display_handle.clone();
+    let state = &mut data.state;
+
+    let (mut session, notifier) = LibSeatSession::new()?;
+    let seat = session.seat();
+    let gpu: PathBuf = primary_gpu(&seat)?
+        .or_else(|| all_gpus(&seat).ok().and_then(|g| g.into_iter().next()))
+        .ok_or("no GPU found")?;
+    tracing::info!("seat {seat}, GPU {}", gpu.display());
+
+    let fd = session.open(&gpu, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
+    let gbm = GbmDevice::new(fd)?;
+    let egl = unsafe { EGLDisplay::new(gbm.clone())? };
+    let context = EGLContext::new(&egl)?;
+    let renderer = unsafe { GlesRenderer::new(context)? };
+    super::init_dmabuf(state, &display_handle, &renderer);
+    let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+    let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
+
+    // One head per connected connector, side by side.
+    let res = drm.resource_handles()?;
+    let mut used: Vec<crtc::Handle> = Vec::new();
+    let mut heads = Vec::new();
+    let mut x = 0;
+    for &conn in res.connectors() {
+        let info = drm.get_connector(conn, true)?;
+        if info.state() != connector::State::Connected {
+            continue;
+        }
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        let crtc = info
+            .encoders()
+            .iter()
+            .filter_map(|e| drm.get_encoder(*e).ok())
+            .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
+            .find(|c| !used.contains(c));
+        let Some(crtc) = crtc else {
+            tracing::warn!("{name}: no free CRTC");
+            continue;
+        };
+        let Some(&mode) = info
+            .modes()
+            .iter()
+            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .or_else(|| info.modes().first())
+        else {
+            continue;
+        };
+        let drm_surface = match drm.create_surface(crtc, mode, &[conn]) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{name}: {e}");
+                continue;
+            }
+        };
+        let surface = match GbmBufferedSurface::new(
+            drm_surface,
+            allocator.clone(),
+            &[Fourcc::Xrgb8888, Fourcc::Argb8888],
+            render_formats.iter().copied(),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{name}: swapchain: {e}");
+                continue;
+            }
+        };
+        used.push(crtc);
+        let (w, h) = mode.size();
+        let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+        let output = Output::new(
+            name.clone(),
+            PhysicalProperties {
+                size: (mm_w as i32, mm_h as i32).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Lumen".into(),
+                model: name.clone(),
+            },
+        );
+        let out_mode = Mode { size: (w as i32, h as i32).into(), refresh: mode.vrefresh() as i32 * 1000 };
+        output.create_global::<Lumen>(&display_handle);
+        output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((x, 0).into()));
+        output.set_preferred(out_mode);
+        state.space.map_output(&output, (x, 0));
+        x += (w as f64 / scale).round() as i32;
+        tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
+        heads.push(Head { crtc, output, surface, pipeline: Pipeline::default(), pending: false });
+    }
+    if heads.is_empty() {
+        return Err("no connected output on the primary GPU".into());
+    }
+
+    // Input.
+    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput.udev_assign_seat(&seat).map_err(|_| "libinput: could not assign seat")?;
+    let input_backend = LibinputInputBackend::new(libinput.clone());
+
+    // Start the pointer in the middle of the first output.
+    if let Some(g) = state.space.output_geometry(&heads[0].output) {
+        let pointer = state.seat.get_pointer().unwrap();
+        let centre = (g.loc + g.size.downscale(2).to_point()).to_f64();
+        pointer.set_location(centre);
+    }
+    state.draw_cursor = true;
+
+    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
+    let handle = event_loop.handle();
+
+    handle.insert_source(input_backend, |event, _, data: &mut CalloopData| {
+        match event {
+            InputEvent::DeviceAdded { mut device } => {
+                data.state.configure_device(&mut device);
+                data.state.input_devices.push(device);
+                return;
+            }
+            InputEvent::DeviceRemoved { device } => {
+                data.state.input_devices.retain(|d| *d != device);
+                return;
+            }
+            _ => {}
+        }
+        data.state.process_input_event(event);
+    })?;
+
+    {
+        let udev = udev.clone();
+        handle.insert_source(drm_notifier, move |event, meta, data: &mut CalloopData| match event {
+            DrmEvent::VBlank(crtc) => udev.borrow_mut().vblank(&mut data.state, crtc, meta.take()),
+            DrmEvent::Error(e) => tracing::error!("drm: {e}"),
+        })?;
+    }
+
+    {
+        let udev = udev.clone();
+        handle.insert_source(notifier, move |event, _, data: &mut CalloopData| {
+            let mut u = udev.borrow_mut();
+            match event {
+                SessionEvent::PauseSession => {
+                    tracing::info!("session paused");
+                    u.active = false;
+                    u.libinput.suspend();
+                    u.drm.pause();
+                }
+                SessionEvent::ActivateSession => {
+                    tracing::info!("session resumed");
+                    if u.libinput.resume().is_err() {
+                        tracing::error!("libinput resume failed");
+                    }
+                    if let Err(e) = u.drm.activate(false) {
+                        tracing::error!("drm activate: {e}");
+                    }
+                    u.active = true;
+                    for h in &mut u.heads {
+                        h.surface.reset_buffers();
+                        h.pending = false;
+                    }
+                    data.state.needs_redraw = true;
+                    u.render_idle(&mut data.state);
+                }
+            }
+        })?;
+    }
+
+    let (ping, ping_source) = make_ping()?;
+    {
+        let udev = udev.clone();
+        handle.insert_source(ping_source, move |_, _, data: &mut CalloopData| {
+            udev.borrow_mut().render_idle(&mut data.state);
+        })?;
+    }
+    state.redraw_ping = Some(ping);
+
+    if let Some(secs) = exit_after {
+        tracing::info!("will quit after {secs} s (--exit-after)");
+        handle.insert_source(Timer::from_duration(Duration::from_secs_f64(secs)), |_, _, data: &mut CalloopData| {
+            tracing::info!("--exit-after reached, quitting");
+            data.state.loop_signal.stop();
+            TimeoutAction::Drop
+        })?;
+    }
+
+    // First frame.
+    state.needs_redraw = true;
+    udev.borrow_mut().render_idle(state);
+    Ok(())
+}
