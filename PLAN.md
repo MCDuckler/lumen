@@ -25,7 +25,7 @@ Status legend: [x] done, [~] in progress, [ ] open, (hw) needs a real-hardware r
 - [x] keybindings: Super+Q close, Super+W, Super+Tab app switcher, Super+H hide, Super+M minimise,
       Ctrl+Space keyboard layout, Super+drag move, Super+right-drag resize
 - [x] dock: minimised windows restore on click; launch bounce until the window maps (verified nested 2026-12-06)
-- [ ] multi-window per app: dock click cycles
+- [x] multi-window per app: dock click cycles
 
 ## Phase C: the look
 - [x] window corners (rounded clip in the shader) and macOS window shadows (SDF, two layers,

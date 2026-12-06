@@ -276,6 +276,11 @@ impl Widget for Dock {
             return;
         }
         let windows = self.windows(&items[i], shell);
+        // The app is already in front with more windows: the next one (cycles).
+        if let Some(k) = windows.iter().position(|t| t.id == shell.active).filter(|_| windows.len() > 1) {
+            ctl.activate(windows[(k + 1) % windows.len()].id);
+            return;
+        }
         match windows.last() {
             Some(t) => ctl.activate(t.id),
             None => {
