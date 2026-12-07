@@ -16,6 +16,7 @@ mod closing;
 mod switcher;
 mod osd;
 mod snap;
+mod manage;
 mod displays;
 mod settings;
 
@@ -172,6 +173,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             smithay::reexports::calloop::timer::TimeoutAction::Drop
         })?;
+    }
+
+    // Tests: LUMEN_TEST_TILE=SECS:WHAT,SECS:WHAT,... runs a tiling key on the focused window
+    // (WHAT: left right top bottom tl tr bl br max center restore cycle hideothers).
+    if let Ok(v) = std::env::var("LUMEN_TEST_TILE") {
+        use crate::snap::Snap;
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        for step in v.split(',') {
+            let Some((t, what)) = step.split_once(':') else { continue };
+            let Ok(t) = t.parse::<f64>() else { continue };
+            let what = what.to_string();
+            event_loop.handle().insert_source(Timer::from_duration(std::time::Duration::from_secs_f64(t)), move |_, _, data| {
+                let st = &mut data.state;
+                if st.focused_window().is_none() {
+                    if let Some(w) = st.space.elements().last().cloned() {
+                        st.focus_window(&w);
+                    }
+                }
+                let snap = match what.as_str() {
+                    "left" => Some(Some(Snap::Left)),
+                    "right" => Some(Some(Snap::Right)),
+                    "top" => Some(Some(Snap::Top)),
+                    "bottom" => Some(Some(Snap::Bottom)),
+                    "tl" => Some(Some(Snap::TopLeft)),
+                    "tr" => Some(Some(Snap::TopRight)),
+                    "bl" => Some(Some(Snap::BottomLeft)),
+                    "br" => Some(Some(Snap::BottomRight)),
+                    "max" => Some(Some(Snap::Max)),
+                    "center" => Some(Some(Snap::Center)),
+                    "restore" => Some(None),
+                    _ => None,
+                };
+                match (snap, what.as_str()) {
+                    (Some(s), _) => st.tile_focused(s),
+                    (None, "cycle") => st.cycle_app_windows(1),
+                    (None, "hideothers") => st.hide_others(),
+                    _ => {}
+                }
+                if let Some(w) = st.focused_window() {
+                    tracing::info!("tile test {what}: {:?} {:?}", st.space.element_location(&w), w.geometry().size);
+                }
+                st.queue_redraw();
+                TimeoutAction::Drop
+            })?;
+        }
     }
 
     // Tests: LUMEN_TEST_SNAP=PREVIEW_SECS:SNAP_SECS shows the left-half preview for the top window,

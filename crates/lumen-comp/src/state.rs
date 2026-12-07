@@ -85,6 +85,12 @@ pub struct Lumen {
 
     /// What the pointer should look like (set by clients).
     pub cursor_status: smithay::input::pointer::CursorImageStatus,
+    /// Our own pointer over a window edge we let you resize (wins over the client's).
+    pub cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    /// The last title-bar press, for double clicks.
+    pub last_bar_click: Option<(smithay::desktop::Window, std::time::Instant)>,
+    /// Where each app's last window closed (manage.rs).
+    pub window_memory: std::collections::HashMap<String, smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
     /// Draw the pointer ourselves (no host cursor: the udev backend).
     pub draw_cursor: bool,
     /// Set when something on screen changed; the udev backend renders only then.
@@ -205,6 +211,9 @@ impl Lumen {
             mapped_count: 0,
             minimized: Vec::new(),
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
+            cursor_override: None,
+            last_bar_click: None,
+            window_memory: std::collections::HashMap::new(),
             draw_cursor: false,
             needs_redraw: true,
             cursor_moved: false,

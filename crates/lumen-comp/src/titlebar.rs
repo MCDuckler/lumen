@@ -118,6 +118,11 @@ impl Lumen {
                     self.set_maximized(&s, on);
                 }
             }
+            Part::Bar if self.bar_double_click(&window) => {
+                // Double click: zoom, as the green button.
+                self.titlebar_press(window, Part::Zoom, button, at);
+                return;
+            }
             Part::Bar => {
                 let pointer = self.seat.get_pointer().unwrap();
                 let Some(loc) = self.space.element_location(&window) else {

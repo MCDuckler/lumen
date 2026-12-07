@@ -37,6 +37,11 @@ enum Action {
     Record,
     Overview,
     CancelRegion,
+    Tile(Option<crate::snap::Snap>),
+    Fullscreen,
+    CycleApp(i32),
+    HideOthers,
+    QuitApp,
 }
 
 impl Lumen {
@@ -217,6 +222,25 @@ impl Lumen {
                             return FilterResult::Intercept(if sym == 0xff1b { Action::CancelRegion } else { Action::Swallow });
                         }
                         let latin = handle.raw_latin_sym_or_raw_current_sym().map(|s| s.raw());
+                        // Window tiling: Super+Ctrl+arrows halves, Return fills, C centres, R
+                        // gives the old size back, F full screen (macOS: Fn+Ctrl / Cmd+Ctrl+F).
+                        if mods.logo && mods.ctrl && !overview {
+                            use crate::snap::Snap;
+                            let a = match (sym, latin) {
+                                (0xff51, _) => Some(Action::Tile(Some(if mods.shift { Snap::TopLeft } else { Snap::Left }))),
+                                (0xff53, _) => Some(Action::Tile(Some(if mods.shift { Snap::BottomRight } else { Snap::Right }))),
+                                (0xff52, _) => Some(Action::Tile(Some(if mods.shift { Snap::TopRight } else { Snap::Top }))),
+                                (0xff54, _) => Some(Action::Tile(Some(if mods.shift { Snap::BottomLeft } else { Snap::Bottom }))),
+                                (0xff0d, _) => Some(Action::Tile(Some(Snap::Max))),
+                                (_, Some(0x63)) => Some(Action::Tile(Some(Snap::Center))),
+                                (_, Some(0x72)) => Some(Action::Tile(None)),
+                                (_, Some(0x66)) => Some(Action::Fullscreen),
+                                _ => None,
+                            };
+                            if let Some(a) = a {
+                                return FilterResult::Intercept(a);
+                            }
+                        }
                         // Mission Control: Super+Up, F3 / the Mission Control key; Escape leaves.
                         if (mods.logo && sym == 0xff52) || (!mods.ctrl && !mods.alt && (sym == 0xffc0 || sym == 0x1008ff4a)) || (overview && !search && sym == 0xff1b) {
                             return FilterResult::Intercept(Action::Overview);
@@ -253,9 +277,22 @@ impl Lumen {
                                 return FilterResult::Intercept(Action::Edit(a));
                             }
                         }
+                        // Alt+Tab: the same app switcher as Super+Tab (letting go of Alt picks).
+                        if mods.alt && !mods.logo && !mods.ctrl && (sym == 0xff09 || sym == 0xfe20) {
+                            return FilterResult::Intercept(if mods.shift || sym == 0xfe20 { Action::SwitchPrev } else { Action::SwitchNext });
+                        }
+                        if mods.logo && !mods.ctrl && latin == Some(0x60) {
+                            return FilterResult::Intercept(Action::CycleApp(if mods.shift { -1 } else { 1 }));
+                        }
+                        if mods.logo && mods.alt && latin == Some(0x68) {
+                            return FilterResult::Intercept(Action::HideOthers);
+                        }
+                        if mods.logo && !mods.ctrl && latin == Some(0x71) {
+                            return FilterResult::Intercept(Action::QuitApp);
+                        }
                         if mods.logo {
                             let action = match sym {
-                                0x71 | 0x77 => Some(Action::Close), // q, w
+                                0x77 => Some(Action::Close), // w
                                 0x6d => Some(Action::Minimize),     // m
                                 0x68 => Some(Action::Hide),         // h
                                 0xff09 if mods.shift => Some(Action::SwitchPrev),
@@ -284,6 +321,17 @@ impl Lumen {
                         self.vt_request = Some(vt);
                     }
                     Some(Action::Close) => self.close_focused(),
+                    Some(Action::Tile(snap)) => self.tile_focused(snap),
+                    Some(Action::Fullscreen) => {
+                        if let Some(t) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
+                            let on = !t.current_state().states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen);
+                            let s = t.wl_surface().clone();
+                            self.set_fullscreen(&s, on);
+                        }
+                    }
+                    Some(Action::CycleApp(d)) => self.cycle_app_windows(d),
+                    Some(Action::HideOthers) => self.hide_others(),
+                    Some(Action::QuitApp) => self.quit_focused_app(),
                     Some(Action::Minimize) => self.minimize_focused(),
                     Some(Action::Hide) => self.hide_focused_app(),
                     Some(Action::Osd(job)) => self.osd_key(job),
@@ -327,8 +375,9 @@ impl Lumen {
                     }
                     None => {}
                 }
-                // Super let go while switching: pick.
-                if self.switcher.is_some() && !self.seat.get_keyboard().unwrap().modifier_state().logo {
+                // Super (or Alt) let go while switching: pick.
+                let m = self.seat.get_keyboard().unwrap().modifier_state();
+                if self.switcher.is_some() && !m.logo && !m.alt {
                     self.switcher_commit();
                 }
                 if std::mem::take(&mut self.activities_pending) {
@@ -371,6 +420,9 @@ impl Lumen {
                 }
                 let serial = SERIAL_COUNTER.next_serial();
                 self.hot_corner(pos);
+                if !self.seat.get_pointer().unwrap().is_grabbed() {
+                    self.update_edge_cursor(pos);
+                }
                 let under = if self.region.is_some() { None } else if self.overview.is_some() { self.search_under(pos) } else { self.surface_under(pos) };
                 pointer.motion(self, under, &MotionEvent { location: pos, serial, time: event.time_msec() });
                 pointer.frame(self);
@@ -387,6 +439,9 @@ impl Lumen {
                 let pointer = self.seat.get_pointer().unwrap();
 
                 self.hot_corner(pos);
+                if !self.seat.get_pointer().unwrap().is_grabbed() {
+                    self.update_edge_cursor(pos);
+                }
                 let under = if self.region.is_some() { None } else if self.overview.is_some() { self.search_under(pos) } else { self.surface_under(pos) };
 
                 pointer.motion(
@@ -448,6 +503,22 @@ impl Lumen {
                     let loc = pointer.current_location();
                     if self.start_super_move(button, loc) {
                         return;
+                    }
+                }
+                // Super+right-drag: resize from the nearest corner.
+                if ButtonState::Pressed == button_state && super_held && !pointer.is_grabbed() && button == 0x111 {
+                    let loc = pointer.current_location();
+                    if self.start_super_resize(button, loc) {
+                        return;
+                    }
+                }
+                // The edges of windows with our title bar.
+                if ButtonState::Pressed == button_state && !pointer.is_grabbed() && button == 0x110 && !self.layer_under(pointer.current_location()) {
+                    let at = pointer.current_location();
+                    if let Some((window, edges)) = self.resize_edge_under(at) {
+                        if self.start_resize(window, edges, button, at) {
+                            return;
+                        }
                     }
                 }
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() && !self.lock.is_locked() && !self.layer_under(pointer.current_location()) {

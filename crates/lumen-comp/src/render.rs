@@ -612,7 +612,8 @@ impl Pipeline {
         }
         let local = (loc - geo.loc.to_f64()).to_physical(scale);
         let crosshair = CursorImageStatus::Named(smithay::input::pointer::CursorIcon::Crosshair);
-        let status = if state.region.is_some() { &crosshair } else { &state.cursor_status };
+        let edge = state.cursor_override.map(CursorImageStatus::Named);
+        let status = if state.region.is_some() { &crosshair } else if let Some(e) = edge.as_ref() { e } else { &state.cursor_status };
         match status {
             CursorImageStatus::Hidden => Pointer::None,
             CursorImageStatus::Surface(surface) => {

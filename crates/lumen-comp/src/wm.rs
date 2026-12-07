@@ -28,6 +28,8 @@ pub struct WinState {
     pub opened: Option<std::time::Instant>,
     /// Minimise / restore animation: when it started, and true while going to the dock.
     pub genie: Option<(std::time::Instant, bool)>,
+    /// The tile it is in (drag or keys), None when free.
+    pub tile: Option<crate::snap::Snap>,
 }
 
 /// Minimise and restore take this long.
@@ -153,6 +155,10 @@ impl Lumen {
         let step = (self.mapped_count.max(1) - 1) % 6;
         // Our title bar sits above the window's own area.
         let bar = if crate::titlebar::has_bar(&window) { crate::titlebar::HEIGHT as i32 } else { 0 };
+        if let Some(at) = self.remembered_place(&window, area) {
+            self.space.map_element(window, at, true);
+            return;
+        }
         let x = area.loc.x + (area.size.w - size.w).max(0) / 2 + step * 26;
         let y = area.loc.y + bar + ((area.size.h - bar - size.h).max(0) as f64 * 0.38) as i32 + step * 26;
         self.space.map_element(window, (x, y.max(area.loc.y + bar)), true);

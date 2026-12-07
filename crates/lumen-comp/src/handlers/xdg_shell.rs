@@ -45,6 +45,7 @@ impl XdgShellHandler for Lumen {
         let was_focused = self.focused_surface().as_ref() == Some(s);
         let window = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == s)).cloned();
         if let Some(w) = window {
+            self.remember_place(&w);
             self.snapshot_closing(&w);
             self.space.unmap_elem(&w);
         }
