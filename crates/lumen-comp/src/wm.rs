@@ -556,13 +556,20 @@ impl Lumen {
     /// output-relative), in stacking order.
     pub fn overview_slots(&self, output: &Output) -> Vec<(Window, Rectangle<f64, Logical>)> {
         let og = self.space.output_geometry(output).unwrap_or_default();
-        let windows: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|w| !w.x11_surface().is_some_and(|x| x.is_override_redirect()))
-            .filter(|w| self.space.element_location(w).is_some_and(|l| og.contains(l + w.geometry().size.downscale(2).to_point())))
-            .cloned()
+        // Minimised windows too (where they were), under the others.
+        let mut windows: Vec<Window> = self
+            .minimized
+            .iter()
+            .filter(|(w, l)| og.contains(*l + w.geometry().size.downscale(2).to_point()) || self.space.outputs().count() == 1)
+            .map(|(w, _)| w.clone())
             .collect();
+        windows.extend(
+            self.space
+                .elements()
+                .filter(|w| !w.x11_surface().is_some_and(|x| x.is_override_redirect()))
+                .filter(|w| self.space.element_location(w).is_some_and(|l| og.contains(l + w.geometry().size.downscale(2).to_point())))
+                .cloned(),
+        );
         let n = windows.len();
         if n == 0 {
             return Vec::new();

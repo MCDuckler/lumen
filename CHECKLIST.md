@@ -157,3 +157,4 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] LG UltraFine 5K plugged in: ONE display "LG UltraFine" 5120x2880 (scale 2), not two halves; both halves show one picture, no seam/tear between them. Log: `tiled 5120x2880 from 2 streams`.
 - [ ] Settings › Displays › pick a display › Use This Display off: it goes dark, its windows move to the other display; listed as "(Off)"; switch on brings it back. The last display in use has no switch.
 - [ ] Zoom a window (green button / double-click title): dock hides, window reaches the bottom; pointer at the very bottom edge brings the dock up over it.
+- [ ] Super with a minimized window: it shows in Activities too (grows out of the dock); clicking its tile restores it in front.

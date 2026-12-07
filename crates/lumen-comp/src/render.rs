@@ -1188,8 +1188,10 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
     // Windows in the space, then minimised ones still shrinking into the dock (on top).
     let mut windows: Vec<(smithay::desktop::Window, Point<i32, smithay::utils::Logical>)> =
         state.space.elements().filter_map(|w| Some((w.clone(), state.space.element_location(w)?))).collect();
+    let p = state.overview.as_ref().map(|o| o.progress()).unwrap_or(0.0);
     for (w, loc) in &state.minimized {
-        if crate::wm::genie_progress(w).is_some_and(|p| p < 1.0) {
+        // Shrinking into the dock, or (Activities shows every window, as GNOME does) out of it.
+        if crate::wm::genie_progress(w).is_some_and(|g| g < 1.0) || p > 0.0 {
             windows.push((w.clone(), *loc));
         }
     }
@@ -1213,7 +1215,6 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
             .unwrap_or_else(|| Point::from((og.size.w as f64 / 2.0, og.size.h as f64 - 30.0)));
         t
     };
-    let p = state.overview.as_ref().map(|o| o.progress()).unwrap_or(0.0);
     animating |= state.overview.as_ref().is_some_and(|o| o.moving());
     let slots = if p > 0.0 { state.overview_slots(output) } else { Vec::new() };
     let hovered = if p > 0.98 { state.overview_hit(state.seat.get_pointer().unwrap().current_location()) } else { None };
@@ -1247,8 +1248,14 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let mut alpha = alpha;
         let mut render_loc = render_loc;
         let mut highlight = false;
-        // Minimise / restore: shrink towards the dock and fade.
-        if let Some(g) = crate::wm::genie_progress(&window) {
+        // Minimise / restore: shrink towards the dock and fade. A minimised window in Activities
+        // comes out of the dock as Activities opens.
+        let minimised = state.minimized.iter().any(|(m, _)| *m == window);
+        let genie = match crate::wm::genie_progress(&window) {
+            Some(g) if minimised && g >= 1.0 => (p > 0.0).then(|| 1.0 - p.clamp(0.0, 1.0)),
+            g => g,
+        };
+        if let Some(g) = genie {
             animating = true;
             let f = frame.to_f64();
             let (cx, cy) = (f.loc.x + f.size.w / 2.0, f.loc.y + f.size.h / 2.0);
