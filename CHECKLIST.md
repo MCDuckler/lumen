@@ -138,3 +138,10 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] iPhone share sheet shows this computer; send a photo → Accept banner → file in ~/Downloads + Received banner.
 - [ ] AirDrop off (or 10 minutes over): Wi-Fi reconnects by itself.
 - [ ] `lumen-share photo.jpg` → click "iPhone & Mac" → Wi-Fi pauses, iPhone appears, click it → iPhone asks, ring fills, "Sent"; closing the sheet brings Wi-Fi back.
+
+## Settings (window, 2026-12-07)
+- [ ] Opens as a normal window: in the dock and Alt+Tab, moves by dragging the sidebar or title strip; red closes, yellow minimises.
+- [ ] Sidebar pages switch; ↑/↓ keys too; long pages scroll.
+- [ ] Displays: "Larger Text … More Space" changes scale at once; refresh 60/240 Hz switches the panel (watch for a black flash only); brightness slider moves the backlight.
+- [ ] With a monitor: drag it on the map, it snaps to an edge and the real layout follows; resolution choices switch it.
+- [ ] Night Shift switches + colour temperature; AirDrop visibility.

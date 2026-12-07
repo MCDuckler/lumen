@@ -1,5 +1,8 @@
 //! Where the displays sit and how they scale: settings.conf `display.NAME = [SCALE] [left|right|
-//! above|below]` (e.g. `display.DP-2 = 1.5 left`); unset = the backend's own scale, to the right.
+//! above|below] [at:X,Y] [WxH@HZ]` (e.g. `display.DP-2 = 1.5 left 2560x1440@144`); unset = the
+//! backend's own scale and mode, to the right. `at:X,Y` (logical points, the main display's
+//! top-left = 0,0) is where Settings' arrangement map put it; it wins over the side.
+//! What there is goes to $XDG_RUNTIME_DIR/lumen-displays.json for Settings.
 //! The first display passed (the built-in panel) is the main one, at the origin before the
 //! whole arrangement is moved so it starts at 0,0.
 
@@ -22,6 +25,20 @@ pub struct Display {
     pub name: String,
     pub scale: Option<f64>,
     pub side: Side,
+    /// Placed by hand (Settings' map): top-left in logical points, main display at 0,0.
+    pub at: Option<(i32, i32)>,
+    /// Resolution and refresh (Hz) wanted; None = the display's preferred mode.
+    pub mode: Option<(i32, i32, i32)>,
+}
+
+/// One mode a display offers: width, height, refresh in Hz (rounded).
+pub type ModeHz = (i32, i32, i32);
+
+/// "2560x1600@240" → (2560, 1600, 240).
+pub fn parse_mode(w: &str) -> Option<ModeHz> {
+    let (wh, hz) = w.split_once('@').unwrap_or((w, "0"));
+    let (a, b) = wh.split_once('x')?;
+    Some((a.parse().ok()?, b.parse().ok()?, hz.parse::<f64>().ok()?.round() as i32))
 }
 
 /// One `display.NAME` value.
@@ -33,6 +50,14 @@ pub fn parse(name: &str, v: &str) -> Display {
             "right" => d.side = Side::Right,
             "above" => d.side = Side::Above,
             "below" => d.side = Side::Below,
+            n if n.starts_with("at:") => {
+                if let Some((x, y)) = n[3..].split_once(':').or_else(|| n[3..].split_once('/')) {
+                    if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                        d.at = Some((x, y));
+                    }
+                }
+            }
+            n if n.contains('x') && n.chars().next().is_some_and(|c| c.is_ascii_digit()) => d.mode = parse_mode(n),
             n => {
                 if let Ok(s) = n.parse::<f64>() {
                     d.scale = Some(s.clamp(0.5, 4.0));
@@ -59,7 +84,9 @@ pub fn arrange(state: &mut Lumen, outputs: &[(Output, f64)]) {
         let d = conf.iter().find(|d| d.name == o.name());
         let scale = d.and_then(|d| d.scale).unwrap_or(*auto);
         let (w, h) = size(o, scale);
-        let at = if i == 0 {
+        let at = if let (Some(at), true) = (d.and_then(|d| d.at), i > 0) {
+            at
+        } else if i == 0 {
             main = (w, h);
             right = w;
             bottom = h;
@@ -97,6 +124,7 @@ pub fn arrange(state: &mut Lumen, outputs: &[(Output, f64)]) {
         state.space.map_output(o, at);
         smithay::desktop::layer_map_for_output(o).arrange();
     }
+    publish(state, outputs);
     let Some(first) = outputs.first().and_then(|(o, _)| state.space.output_geometry(o)) else { return };
     let geos: Vec<_> = outputs.iter().filter_map(|(o, _)| state.space.output_geometry(o)).collect();
     let lost: Vec<_> = state
@@ -111,13 +139,64 @@ pub fn arrange(state: &mut Lumen, outputs: &[(Output, f64)]) {
     state.queue_redraw();
 }
 
+/// A display's name for people: "Built-in Display", or the make and model it reports.
+pub fn label(o: &Output) -> String {
+    let p = o.physical_properties();
+    if o.name().starts_with("eDP") || o.name() == "headless" {
+        return "Built-in Display".into();
+    }
+    let model = p.model.trim();
+    if !model.is_empty() && model != o.name() {
+        return model.to_string();
+    }
+    o.name()
+}
+
+/// Writes what Settings shows: every display, its modes and where it is.
+fn publish(state: &Lumen, outputs: &[(Output, f64)]) {
+    let list: Vec<serde_json::Value> = outputs
+        .iter()
+        .enumerate()
+        .map(|(i, (o, auto))| {
+            let mode = o.current_mode().unwrap_or(smithay::output::Mode { size: (0, 0).into(), refresh: 0 });
+            let scale = o.current_scale().fractional_scale();
+            let loc = o.current_location();
+            let main = outputs[0].0.current_location();
+            let modes = state.display_modes.get(&o.name()).cloned().unwrap_or_else(|| vec![(mode.size.w, mode.size.h, (mode.refresh as f64 / 1000.0).round() as i32)]);
+            let mm = o.physical_properties().size;
+            serde_json::json!({
+                "name": o.name(),
+                "label": label(o),
+                "main": i == 0,
+                "builtin": o.name().starts_with("eDP") || o.name() == "headless",
+                "mode": [mode.size.w, mode.size.h, (mode.refresh as f64 / 1000.0).round() as i32],
+                "modes": modes,
+                "scale": scale,
+                "auto_scale": auto,
+                "at": [loc.x - main.x, loc.y - main.y],
+                "size": [(mode.size.w as f64 / scale).round() as i32, (mode.size.h as f64 / scale).round() as i32],
+                "mm": [mm.w, mm.h],
+            })
+        })
+        .collect();
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("lumen-displays.json");
+    let tmp = dir.join(".lumen-displays.json.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(&list).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_values() {
-        assert_eq!(parse("DP-2", "1.5 left"), Display { name: "DP-2".into(), scale: Some(1.5), side: Side::Left });
-        assert_eq!(parse("DP-2", "above"), Display { name: "DP-2".into(), scale: None, side: Side::Above });
+        assert_eq!(parse("DP-2", "1.5 left"), Display { name: "DP-2".into(), scale: Some(1.5), side: Side::Left, ..Default::default() });
+        assert_eq!(parse("DP-2", "above"), Display { name: "DP-2".into(), scale: None, side: Side::Above, ..Default::default() });
+        let d = parse("DP-1", "1.25 at:-1920:120 1920x1080@144");
+        assert_eq!((d.scale, d.at, d.mode), (Some(1.25), Some((-1920, 120)), Some((1920, 1080, 144))));
+        assert_eq!(parse_mode("2560x1600@239.96"), Some((2560, 1600, 240)));
     }
 }

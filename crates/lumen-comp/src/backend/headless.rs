@@ -56,6 +56,11 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
     output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(opts.scale)), Some((0, 0).into()));
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
+    // Tests: LUMEN_TEST_MODES="2560x1600@240,1920x1200@60" lists more modes for Settings.
+    let mut modes = vec![(w, h, hz as i32)];
+    modes.extend(std::env::var("LUMEN_TEST_MODES").unwrap_or_default().split(',').filter_map(crate::displays::parse_mode));
+    state.display_modes.insert("headless".into(), modes);
+    crate::displays::arrange(state, &[(output.clone(), opts.scale)]);
 
     let mut target: GlesRenderbuffer = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
     let mut pipeline = Pipeline::default();

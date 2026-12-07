@@ -30,6 +30,10 @@ use smithay_client_toolkit::{
     },
     shell::{
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        xdg::{
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+            XdgShell, XdgSurface,
+        },
         WaylandSurface,
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
@@ -90,6 +94,7 @@ pub struct GlassRect {
 pub struct Ctl<'a> {
     shell: Option<&'a LumenShellV1>,
     exit: std::cell::Cell<bool>,
+    minimize: std::cell::Cell<bool>,
 }
 
 impl Ctl<'_> {
@@ -110,10 +115,24 @@ impl Ctl<'_> {
     pub fn exit(&self) {
         self.exit.set(true);
     }
+
+    /// Minimise this window (apps run with `Widget::window`).
+    pub fn minimize(&self) {
+        self.minimize.set(true);
+    }
 }
 
 pub trait Widget: Sized + 'static {
     fn spec(&self) -> Spec;
+    /// Run as an ordinary window (title, app id) instead of a layer surface: in the dock, Alt+Tab
+    /// and movable. Draws its own window buttons (no title bar from the compositor).
+    fn window(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    /// A press at (x, y) moves the window (its sidebar or toolbar).
+    fn grab(&self, _x: f64, _y: f64) -> bool {
+        false
+    }
     /// Wanted size in logical px; 0 = fill the anchored span.
     fn size(&self, shell: &ShellModel) -> (u32, u32);
     fn draw(&mut self, canvas: &mut Canvas, shell: &ShellModel, w: u32, h: u32);
@@ -188,8 +207,9 @@ pub struct App<W: Widget> {
     output_state: OutputState,
     shm: Shm,
     pool: SlotPool,
-    layer: LayerSurface,
+    layer: Surf,
     glass: Option<LumenGlassV1>,
+    seat: Option<wl_seat::WlSeat>,
     shell: Option<LumenShellV1>,
     /// Icon rects last sent, to send only changes.
     icon_rects: Vec<(u32, i32, i32, i32, i32)>,
@@ -227,6 +247,42 @@ pub struct App<W: Widget> {
     pub exit: bool,
     /// An exit was asked for; handled in the loop (it may animate first).
     want_exit: bool,
+}
+
+/// A layer surface (shell parts) or an xdg window (Settings).
+enum Surf {
+    Layer(LayerSurface),
+    Window(Window),
+}
+
+impl Surf {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Surf::Layer(l) => l.wl_surface(),
+            Surf::Window(w) => w.wl_surface(),
+        }
+    }
+    fn commit(&self) {
+        match self {
+            Surf::Layer(l) => l.commit(),
+            Surf::Window(w) => w.commit(),
+        }
+    }
+    fn set_size(&self, w: u32, h: u32) {
+        match self {
+            Surf::Layer(l) => l.set_size(w, h),
+            Surf::Window(win) => {
+                win.set_min_size(Some((w, h)));
+                win.set_max_size(Some((w, h)));
+                win.xdg_surface().set_window_geometry(0, 0, w as i32, h as i32);
+            }
+        }
+    }
+    fn set_keyboard_interactivity(&self, k: KeyboardInteractivity) {
+        if let Surf::Layer(l) = self {
+            l.set_keyboard_interactivity(k);
+        }
+    }
 }
 
 /// Prints `msg` when LUMEN_SHELL_DEBUG is set.
@@ -276,14 +332,25 @@ pub fn run_with<W: Widget>(
     // LUMEN_OUTPUT=NAME: on that output (the compositor starts a menu bar per extra display, and
     // popovers opened from it inherit the variable); otherwise wherever the compositor puts it.
     let output = std::env::var("LUMEN_OUTPUT").ok().and_then(|n| output_named(&conn, &globals, &n));
-    let layer = layer_shell.create_layer_surface(&qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
-    layer.set_anchor(spec.anchor);
-    layer.set_margin(spec.margin.0, spec.margin.1, spec.margin.2, spec.margin.3);
-    layer.set_exclusive_zone(spec.exclusive_zone);
-    layer.set_keyboard_interactivity(if spec.keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
     let model = ShellModel::default();
     let asked = widget.size(&model);
-    layer.set_size(asked.0, asked.1);
+    let layer = if let Some((title, app_id)) = widget.window() {
+        let xdg = XdgShell::bind(&globals, &qh)?;
+        let w = xdg.create_window(surface, WindowDecorations::RequestClient, &qh);
+        w.set_title(title);
+        w.set_app_id(app_id);
+        let l = Surf::Window(w);
+        l.set_size(asked.0, asked.1);
+        l
+    } else {
+        let layer = layer_shell.create_layer_surface(&qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
+        layer.set_anchor(spec.anchor);
+        layer.set_margin(spec.margin.0, spec.margin.1, spec.margin.2, spec.margin.3);
+        layer.set_exclusive_zone(spec.exclusive_zone);
+        layer.set_keyboard_interactivity(if spec.keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+        layer.set_size(asked.0, asked.1);
+        Surf::Layer(layer)
+    };
     layer.commit();
 
     let pool = SlotPool::new(1024 * 64 * 4, &shm)?;
@@ -295,6 +362,7 @@ pub fn run_with<W: Widget>(
         pool,
         layer,
         glass,
+        seat: None,
         shell,
         icon_rects: Vec::new(),
         compositor,
@@ -338,7 +406,7 @@ pub fn run_with<W: Widget>(
             app.dirty = true;
         }
         while let Ok((x, y, uris)) = app.drops.1.try_recv() {
-            let ctl = Ctl { shell: app.shell.as_ref(), exit: Default::default() };
+            let ctl = Ctl { shell: app.shell.as_ref(), exit: Default::default(), minimize: Default::default() };
             app.widget.dropped(x, y, uris, &app.model, &ctl);
             app.want_exit |= ctl.exit.get();
             app.dirty = true;
@@ -569,12 +637,26 @@ impl<W: Widget> LayerShellHandler for App<W> {
     }
 }
 
+impl<W: Widget> WindowHandler for App<W> {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.want_exit = true;
+    }
+
+    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &Window, _configure: WindowConfigure, _: u32) {
+        // A fixed size: what the widget asks for.
+        self.size = (self.asked.0.max(1), self.asked.1.max(1));
+        self.configured = true;
+        self.draw(qh);
+    }
+}
+
 impl<W: Widget> SeatHandler for App<W> {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        self.seat.get_or_insert_with(|| seat.clone());
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
             if self.data_device.is_none() {
@@ -612,7 +694,13 @@ impl<W: Widget> PointerHandler for App<W> {
                         self.dirty = true;
                     }
                 }
-                PointerEventKind::Press { button: 0x110, .. } => {
+                PointerEventKind::Press { button: 0x110, serial, .. } => {
+                    if let (Surf::Window(w), Some(seat)) = (&self.layer, &self.seat) {
+                        if self.widget.grab(x, y) {
+                            w.move_(seat, serial);
+                            continue;
+                        }
+                    }
                     self.pressed = true;
                     if self.widget.press(x, y, &self.model) {
                         self.dirty = true;
@@ -630,19 +718,39 @@ impl<W: Widget> PointerHandler for App<W> {
                     }
                 }
                 PointerEventKind::Release { button: 0x111, .. } => {
-                    let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default() };
+                    let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default(), minimize: Default::default() };
                     self.widget.right_click(x, y, &self.model, &ctl);
                     self.want_exit |= ctl.exit.get();
+        if ctl.minimize.get() {
+            if let Surf::Window(w) = &self.layer {
+                w.set_minimized();
+            }
+        }
+                    if ctl.minimize.get() {
+                        if let Surf::Window(w) = &self.layer {
+                            w.set_minimized();
+                        }
+                    }
                     self.dirty = true;
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     self.pressed = false;
-                    let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default() };
+                    let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default(), minimize: Default::default() };
                     self.widget.click(x, y, &self.model, &ctl);
                     if ctl.exit.get() {
                         debug("closing after a click");
                     }
                     self.want_exit |= ctl.exit.get();
+        if ctl.minimize.get() {
+            if let Surf::Window(w) = &self.layer {
+                w.set_minimized();
+            }
+        }
+                    if ctl.minimize.get() {
+                        if let Surf::Window(w) = &self.layer {
+                            w.set_minimized();
+                        }
+                    }
                     self.dirty = true;
                 }
                 _ => {}
@@ -672,9 +780,14 @@ impl<W: Widget> App<W> {
     }
 
     fn on_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent) {
-        let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default() };
+        let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default(), minimize: Default::default() };
         let redraw = self.widget.key(&event, &self.mods, &self.model, &ctl);
         self.want_exit |= ctl.exit.get();
+        if ctl.minimize.get() {
+            if let Surf::Window(w) = &self.layer {
+                w.set_minimized();
+            }
+        }
         if redraw && !self.want_exit {
             self.relayout_or_draw(qh);
         }
@@ -684,10 +797,15 @@ impl<W: Widget> App<W> {
 impl<W: Widget> KeyboardHandler for App<W> {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
-        let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default() };
+        let ctl = Ctl { shell: self.shell.as_ref(), exit: Default::default(), minimize: Default::default() };
         debug("keyboard left");
         self.widget.keyboard_left(&ctl);
         self.want_exit |= ctl.exit.get();
+        if ctl.minimize.get() {
+            if let Surf::Window(w) = &self.layer {
+                w.set_minimized();
+            }
+        }
     }
     fn press_key(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         self.on_key(qh, event);

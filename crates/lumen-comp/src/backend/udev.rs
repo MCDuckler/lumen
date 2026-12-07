@@ -52,6 +52,8 @@ struct Head {
     pending: bool,
     /// Its scale when settings.conf says nothing.
     auto_scale: f64,
+    /// Every mode the display offers (the first one preferred).
+    modes: Vec<smithay::reexports::drm::control::Mode>,
 }
 
 struct Udev {
@@ -204,9 +206,49 @@ impl Udev {
     /// move onto the first.
     fn layout(&mut self, state: &mut Lumen) {
         self.heads.sort_by_key(|h| !h.output.name().starts_with("eDP"));
+        self.apply_modes(state);
         let outputs: Vec<_> = self.heads.iter().map(|h| (h.output.clone(), h.auto_scale)).collect();
         crate::displays::arrange(state, &outputs);
         self.arranged = Some(state.settings.current.displays.clone());
+    }
+
+    /// Each display in the resolution and refresh settings.conf asks for (else its preferred one).
+    fn apply_modes(&mut self, state: &mut Lumen) {
+        let conf = state.settings.current.displays.clone();
+        for h in &mut self.heads {
+            let hz = |m: &smithay::reexports::drm::control::Mode| m.vrefresh() as i32;
+            let list: Vec<crate::displays::ModeHz> = {
+                let mut v: Vec<_> = h.modes.iter().map(|m| (m.size().0 as i32, m.size().1 as i32, hz(m))).collect();
+                v.dedup();
+                v
+            };
+            state.display_modes.insert(h.output.name(), list);
+            let want = conf.iter().find(|d| d.name == h.output.name()).and_then(|d| d.mode);
+            let pick = match want {
+                Some((w, ht, r)) => h
+                    .modes
+                    .iter()
+                    .filter(|m| m.size() == (w as u16, ht as u16))
+                    .min_by_key(|m| (hz(m) - r).abs())
+                    .or_else(|| h.modes.first()),
+                None => h.modes.first(),
+            };
+            let Some(&mode) = pick else { continue };
+            let cur = h.surface.pending_mode();
+            if cur.size() == mode.size() && cur.vrefresh() == mode.vrefresh() {
+                continue;
+            }
+            match h.surface.use_mode(mode) {
+                Ok(()) => {
+                    let (w, ht) = mode.size();
+                    let m = Mode { size: (w as i32, ht as i32).into(), refresh: mode.vrefresh() as i32 * 1000 };
+                    h.output.change_current_state(Some(m), None, None, None);
+                    h.pipeline = Pipeline::default();
+                    tracing::info!("{}: now {w}x{ht}@{}Hz", h.output.name(), mode.vrefresh());
+                }
+                Err(e) => tracing::warn!("{}: can't switch to {:?}: {e}", h.output.name(), mode.size()),
+            }
+        }
     }
 
     /// A head for one connected display: preferred mode, a free CRTC, a swapchain.
@@ -226,6 +268,9 @@ impl Udev {
         let Some(&mode) = info.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).or_else(|| info.modes().first()) else {
             return false;
         };
+        // The preferred mode first, then the rest by size and refresh, largest first.
+        let mut modes: Vec<_> = info.modes().to_vec();
+        modes.sort_by_key(|m| (m != &mode, std::cmp::Reverse((m.size().0 as u32 * m.size().1 as u32, m.vrefresh()))));
         let drm_surface = match self.drm.create_surface(crtc, mode, &[conn]) {
             Ok(s) => s,
             Err(e) => {
@@ -258,7 +303,7 @@ impl Udev {
         output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
         output.set_preferred(out_mode);
         tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
-        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false, auto_scale: scale });
+        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false, auto_scale: scale, modes });
         true
     }
 

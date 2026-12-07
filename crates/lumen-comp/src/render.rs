@@ -992,6 +992,14 @@ fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, P
             let at = offset(states, *at);
             // GTK sends its rounded window shape as a stack of rows: one rounded rect, with the
             // corner radius read off how far the top rows are inset.
+            // Lumen's own apps (Settings) as windows: their glass regions blur like GTK's.
+            let c0 = centre.to_f64();
+            let o0 = render_loc.to_f64();
+            for g in crate::handlers::lumen_shell::regions_in(states) {
+                let r = Rectangle::<i32, smithay::utils::Logical>::new((at.x + g.x, at.y + g.y).into(), (g.w, g.h).into()).to_f64().to_physical(scale);
+                let loc = Point::<f64, Physical>::from((c0.x + (o0.x + r.loc.x - c0.x) * k, c0.y + (o0.y + r.loc.y - c0.y) * k));
+                out.push((Rectangle::new(loc, (r.size.w * k, r.size.h * k).into()), g.radius as f64 * scale * k));
+            }
             let rects = crate::handlers::background_effect::blur_rects(states);
             let Some(bbox) = rects.iter().copied().reduce(|a, b| a.merge(b)) else {
                 return;

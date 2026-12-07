@@ -122,6 +122,8 @@ pub struct Lumen {
     pub capture_crop: Option<Rectangle<f64, Logical>>,
     pub screencopy: crate::handlers::screencopy::Screencopy,
     pub settings: crate::settings::Watch,
+    /// Each display's modes (from the backend), for Settings.
+    pub display_modes: std::collections::HashMap<String, Vec<crate::displays::ModeHz>>,
     /// Only a real session locks when idle.
     pub idle_lock_allowed: bool,
     /// libinput devices, configured from the settings.
@@ -246,6 +248,7 @@ impl Lumen {
                 crate::handlers::background_effect::init_kde(&display_handle_x);
                 crate::handlers::screencopy::Screencopy::new(&display_handle_x)
             },
+            display_modes: Default::default(),
             settings: crate::settings::Watch { mtime: None, pinned: Default::default(), current: Default::default(), wallpaper_gen: 0 },
             idle_lock_allowed: false,
             #[cfg(feature = "udev")]

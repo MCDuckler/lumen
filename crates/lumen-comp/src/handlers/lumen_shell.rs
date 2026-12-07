@@ -74,6 +74,11 @@ pub fn current_regions(surface: &WlSurface) -> Vec<Region> {
     })
 }
 
+/// The glass regions in effect, read from a surface's states (inside with_states/tree walks).
+pub fn regions_in(states: &smithay::wayland::compositor::SurfaceData) -> Vec<Region> {
+    states.data_map.get::<Mutex<GlassState>>().map(|s| s.lock().unwrap().current.clone()).unwrap_or_default()
+}
+
 /// Called from wl_surface.commit: pending regions take effect.
 pub fn commit(surface: &WlSurface) {
     let has = with_states(surface, |states| states.data_map.get::<Mutex<GlassState>>().is_some());
