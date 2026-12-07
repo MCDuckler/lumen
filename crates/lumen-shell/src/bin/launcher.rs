@@ -645,6 +645,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 icon: Some("preferences-system".into()),
                 exec: Some(bin.display().to_string()),
                 wm_class: None,
+                actions: Vec::new(),
             });
         }
     }

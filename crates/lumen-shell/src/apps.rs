@@ -14,6 +14,9 @@ pub struct App {
     pub icon: Option<String>,
     pub exec: Option<String>,
     pub wm_class: Option<String>,
+    /// Its desktop actions (`Actions=` / `[Desktop Action x]`), in the file's order: the
+    /// name and the command, as "Listen" → `wetowl-desk --page listen`.
+    pub actions: Vec<(String, String)>,
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -28,27 +31,45 @@ fn data_dirs() -> Vec<PathBuf> {
 
 fn parse(path: &Path, id: &str) -> Option<App> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut in_entry = false;
+    // the section a line is in: None outside, "" the entry, else the action's id
+    let mut section: Option<&str> = None;
     let mut kv: HashMap<&str, &str> = HashMap::new();
+    let mut acts: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
+            section = if line == "[Desktop Entry]" {
+                Some("")
+            } else {
+                line.strip_prefix("[Desktop Action ").and_then(|r| r.strip_suffix(']'))
+            };
             continue;
         }
-        if !in_entry {
-            continue;
-        }
+        let Some(sec) = section else { continue };
         if let Some((k, v)) = line.split_once('=') {
-            kv.entry(k.trim()).or_insert(v.trim());
+            let map = if sec.is_empty() { &mut kv } else { acts.entry(sec).or_default() };
+            map.entry(k.trim()).or_insert(v.trim());
         }
     }
+    let actions = kv
+        .get("Actions")
+        .map(|list| {
+            list.split(';')
+                .filter(|a| !a.is_empty())
+                .filter_map(|a| {
+                    let m = acts.get(a)?;
+                    Some((m.get("Name")?.to_string(), m.get("Exec")?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(App {
         id: id.to_string(),
         name: kv.get("Name").unwrap_or(&id).to_string(),
         icon: kv.get("Icon").map(|s| s.to_string()),
         exec: kv.get("Exec").map(|s| s.to_string()),
         wm_class: kv.get("StartupWMClass").map(|s| s.to_string()),
+        actions,
     })
 }
 
@@ -234,11 +255,22 @@ pub fn launch(app: &App) {
     let Some(exec) = &app.exec else {
         return;
     };
+    run_exec(&app.id, exec);
+}
+
+/// One of the app's desktop actions (its index in `App::actions`).
+pub fn launch_action(app: &App, i: usize) {
+    if let Some((_, exec)) = app.actions.get(i) {
+        run_exec(&app.id, exec);
+    }
+}
+
+fn run_exec(id: &str, exec: &str) {
     let cmd: Vec<&str> = exec.split_whitespace().filter(|a| !a.starts_with('%')).collect();
     if cmd.is_empty() {
         return;
     }
     if let Err(e) = Command::new("sh").arg("-c").arg(cmd.join(" ")).spawn() {
-        eprintln!("launch {}: {e}", app.id);
+        eprintln!("launch {id}: {e}");
     }
 }

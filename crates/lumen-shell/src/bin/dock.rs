@@ -112,6 +112,7 @@ impl Dock {
                 icon: Some(t.app_id.clone()),
                 exec: None,
                 wm_class: None,
+                actions: Vec::new(),
             });
             if !items.iter().any(|i| i.app.id == app.id) {
                 items.push(Slot { app, pinned: false, leaving: false });

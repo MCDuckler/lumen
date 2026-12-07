@@ -183,6 +183,7 @@ impl Notifs {
                 icon: Some(name.to_string()),
                 exec: None,
                 wm_class: None,
+                actions: Vec::new(),
             });
             apps::icon_path(&app, 64).and_then(|p| load_icon(&p, 72))
         };

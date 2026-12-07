@@ -40,6 +40,8 @@ enum Do {
     Activate(u32),
     /// Dock menu: start the dock's app, do something to its windows, keep it or not.
     LaunchDock,
+    /// One of the dock app's desktop actions ("Listen").
+    DockAction(usize),
     AppWin(u32, Action),
     Pin(bool),
     /// A tray item's menu entry (DBusMenu id).
@@ -127,6 +129,10 @@ impl Menu {
             v.push(Item::Sep);
         }
         v.push(row("New Window", "", Do::LaunchDock, true));
+        // the app's own shortcuts from its desktop file (WetOwl Desk: Listen)
+        for (i, (name, _)) in d.app.actions.iter().enumerate() {
+            v.push(row(name, "", Do::DockAction(i), true));
+        }
         v.push(Item::Sep);
         v.push(Item::Row { label: "Keep in Dock".into(), keys: "", what: Do::Pin(!kept), enabled: true, checked: kept });
         if let Some(t) = mine.first() {
@@ -303,6 +309,11 @@ impl Menu {
             Do::LaunchDock => {
                 if let Some(d) = &self.dock {
                     apps::launch(&d.app);
+                }
+            }
+            Do::DockAction(i) => {
+                if let Some(d) = &self.dock {
+                    apps::launch_action(&d.app, *i);
                 }
             }
             Do::AppWin(id, a) => ctl.window_action(*id, *a),
@@ -517,7 +528,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dock = (args.first().map(String::as_str) == Some("--dock")).then(|| {
         let f = |i: usize| args.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
         let id = args.get(1).cloned().unwrap_or_default();
-        let app = all.iter().find(|a| a.id == id).cloned().unwrap_or(App { id: id.clone(), name: apps::pretty(&id), icon: None, exec: None, wm_class: None });
+        let app = all.iter().find(|a| a.id == id).cloned().unwrap_or(App { id: id.clone(), name: apps::pretty(&id), icon: None, exec: None, wm_class: None, actions: Vec::new() });
         // A quick look for its player (D-Bus, before the menu shows; a few ms).
         let player = zbus::blocking::Connection::session()
             .ok()
