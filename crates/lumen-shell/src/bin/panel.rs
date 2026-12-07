@@ -37,6 +37,19 @@ struct Panel {
     focus: bool,
     /// A Control Center timer runs: minutes left on the soonest.
     timer: Option<u32>,
+    /// Wi-Fi link quality 0..100 (None: no wireless link).
+    wifi: Option<u8>,
+    wifi_x: (f32, f32),
+    /// The Spotlight-style search button (opens Activities).
+    search_x: (f32, f32),
+}
+
+/// Link quality of the first wireless interface, from /proc/net/wireless (cheap, no D-Bus).
+fn wifi() -> Option<u8> {
+    let t = std::fs::read_to_string("/proc/net/wireless").ok()?;
+    let line = t.lines().nth(2)?;
+    let q: f32 = line.split_whitespace().nth(2)?.trim_end_matches('.').parse().ok()?;
+    Some(((q / 70.0) * 100.0).clamp(0.0, 100.0) as u8)
 }
 
 /// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
@@ -164,6 +177,30 @@ impl Widget for Panel {
             c.circle(kx + 2.6, y + 2.6, 1.6, ink(1.0 - k, 0.55));
         }
         rx -= 4.0;
+        // Spotlight: a magnifier (opens Activities and its search).
+        rx -= 24.0;
+        self.search_x = (rx - 2.0, rx + 22.0);
+        {
+            let (cx, cy) = (rx + 9.5, h as f32 / 2.0 - 1.5);
+            c.ring(cx, cy, 5.2, 1.7, fg);
+            c.polyline(&[(cx + 3.9, cy + 3.9), (cx + 7.6, cy + 7.6)], 2.0, fg);
+        }
+        // Wi-Fi: three arcs over a dot, lit by signal; outlined only without a link.
+        rx -= 26.0;
+        self.wifi_x = (rx - 2.0, rx + 24.0);
+        {
+            let (cx, cy) = (rx + 11.0, h as f32 / 2.0 + 5.5);
+            let (a0, a1) = (-2.36, -0.785);
+            let lit = |i: u8| match self.wifi {
+                Some(q) => q >= [0u8, 34, 67][i as usize],
+                None => false,
+            };
+            c.circle(cx, cy, 1.7, if self.wifi.is_some() { fg } else { ink(k, 0.4) });
+            for (i, r) in [(0u8, 5.0f32), (1, 9.0), (2, 13.0)] {
+                c.arc(cx, cy, r, a0, a1, 2.1, if lit(i) { fg } else { ink(k, 0.3) });
+            }
+        }
+        rx -= 6.0;
         // Menu-bar extras (tray icons), left of Control Center.
         self.tray_x.clear();
         let items = self.tray.items.lock().unwrap().clone();
@@ -241,8 +278,11 @@ impl Widget for Panel {
             self.recording = false;
         } else if let Some(&(x0, x1, i)) = self.tray_x.iter().find(|(a, b, _)| x >= *a && x <= *b) {
             self.tray_click(i, (x0 + x1) / 2.0);
-        } else if x >= self.cc.0 && x <= self.cc.1 {
+        } else if x >= self.cc.0 && x <= self.cc.1 || x >= self.wifi_x.0 && x <= self.wifi_x.1 {
             lumen_shell::single::spawn_sibling("lumen-control", &[]);
+        } else if x >= self.search_x.0 && x <= self.search_x.1 {
+            let p = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("lumen-request");
+            let _ = std::fs::write(p, "activities");
         } else if x >= self.clock_x.0 && x <= self.clock_x.1 {
             lumen_shell::single::spawn_sibling("lumen-calendar", &[]);
         } else if let Some(i) = menubar::title_at(&self.titles, x) {
@@ -280,6 +320,9 @@ impl Widget for Panel {
         let timer = ["media", "sleep", "off"].iter().filter_map(|k| timer_left(k)).min();
         let changed = changed || timer != self.timer;
         self.timer = timer;
+        let wf = wifi();
+        let changed = changed || wf.map(|q| q / 34) != self.wifi.map(|q| q / 34);
+        self.wifi = wf;
         self.tray_seen = tv;
         self.clock = c;
         self.battery = b;
@@ -302,9 +345,10 @@ impl Panel {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let regular = Font::load("Geist").ok_or("no font for Geist")?;
+    // macOS's menu titles read heavier than a plain regular: Inter Medium matches them.
+    let regular = Font::load("Geist:medium").or_else(|| Font::load("Geist")).ok_or("no font for Geist")?;
     let bold = Font::load("Geist:bold").ok_or("no bold font")?;
-    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false, timer: None })
+    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false, timer: None, wifi: wifi(), wifi_x: (0.0, 0.0), search_x: (0.0, 0.0) })
 }
 
 /// Minutes left on a Control Center timer ($XDG_RUNTIME_DIR/lumen-timer-KIND holds its end).

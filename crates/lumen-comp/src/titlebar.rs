@@ -151,7 +151,7 @@ pub struct Look {
 fn font() -> Option<&'static FontArc> {
     static FONT: std::sync::OnceLock<Option<FontArc>> = std::sync::OnceLock::new();
     FONT.get_or_init(|| {
-        ["Geist:semibold", "Geist:bold", "sans:bold"].iter().find_map(|f| {
+        ["Inter:semibold", "Geist:semibold", "Geist:bold", "sans:bold"].iter().find_map(|f| {
             let out = std::process::Command::new("fc-match").args(["-f", "%{file}", f]).output().ok()?;
             let data = std::fs::read(String::from_utf8(out.stdout).ok()?.trim()).ok()?;
             FontArc::try_from_vec(data).ok()

@@ -14,10 +14,25 @@ pub struct Font {
 }
 
 impl Font {
-    /// Loads a font file; falls back to fc-match for `family` when `path` is missing.
+    /// Loads the font fontconfig picks for `family` ("Geist:bold"). The UI face (asked for as
+    /// Geist) is Inter when installed: the free face closest to macOS's SF Pro.
     pub fn load(family: &str) -> Option<Font> {
-        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output().ok()?;
+        if let Some(rest) = family.strip_prefix("Geist") {
+            let inter = format!("Inter{rest}");
+            if let Some(f) = Self::matching(&inter, "Inter") {
+                return Some(f);
+            }
+        }
+        Self::matching(family, "")
+    }
+
+    /// The fontconfig match for `pattern`, if its file name contains `want`.
+    fn matching(pattern: &str, want: &str) -> Option<Font> {
+        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
         let path = String::from_utf8(out.stdout).ok()?;
+        if !path.contains(want) {
+            return None;
+        }
         let data = std::fs::read(path.trim()).ok()?;
         Some(Font { font: FontArc::try_from_vec(data).ok()? })
     }

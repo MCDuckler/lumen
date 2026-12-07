@@ -4,7 +4,7 @@
 use crate::ui::Font;
 
 pub const HEIGHT: u32 = 30;
-pub const TEXT: f32 = 13.5;
+pub const TEXT: f32 = 13.0;
 pub const MENUS: [&str; 5] = ["File", "Edit", "View", "Window", "Help"];
 /// Where the first title (the app name, bold) starts.
 pub const LEFT: f32 = 42.0;

@@ -158,3 +158,5 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Settings › Displays › pick a display › Use This Display off: it goes dark, its windows move to the other display; listed as "(Off)"; switch on brings it back. The last display in use has no switch.
 - [ ] Zoom a window (green button / double-click title): dock hides, window reaches the bottom; pointer at the very bottom edge brings the dock up over it.
 - [ ] Super with a minimized window: it shows in Activities too (grows out of the dock); clicking its tile restores it in front.
+- [ ] Menu bar reads like macOS: Inter (SF Pro stand-in), bold app name, Wi-Fi arcs follow signal, magnifier opens Activities, Wi-Fi icon opens Control Center.
+- [ ] Window titles (GTK and Lumen's own bars) 13 px bold, dimmed when the window is inactive.

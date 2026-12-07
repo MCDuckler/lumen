@@ -54,6 +54,7 @@ impl Lumen {
         tracing::info!("request: {}", word.trim());
         match word.trim() {
             "record" => self.toggle_recording(),
+            "activities" => self.toggle_activities(),
             "screenshot" => self.capture_pending = true,
             "screenshot-region" => {
                 self.region = Some(None);

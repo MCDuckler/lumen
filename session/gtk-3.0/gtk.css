@@ -5,5 +5,5 @@
 @define-color accent_color #0a84ff;
 @define-color accent_bg_color #0a84ff;
 @define-color theme_fg_color #f5f5f7;
-window { font-family: "Geist", "Adwaita Sans", sans-serif; }
+window { font-family: "Inter", "Geist", "Adwaita Sans", sans-serif; }
 button.suggested-action { background-color: #0a84ff; background-image: none; color: #ffffff; }
