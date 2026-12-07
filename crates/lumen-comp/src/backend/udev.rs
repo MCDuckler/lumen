@@ -40,6 +40,94 @@ use smithay::{
 
 use crate::{render::Pipeline, CalloopData, Lumen};
 
+/// One more stream of a tiled display (the LG UltraFine 5K is two 2560x2880 halves): its own
+/// CRTC and swapchain, showing its part of the head's picture.
+struct Tile {
+    crtc: crtc::Handle,
+    conn: connector::Handle,
+    surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Option<smithay::desktop::utils::OutputPresentationFeedback>>,
+    pending: bool,
+    /// Where its part starts in the head's picture, px.
+    at: (i32, i32),
+}
+
+/// A connector's TILE property (kernel format `group:flags:h_tiles:v_tiles:h_loc:v_loc:w:h`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TileInfo {
+    group: u32,
+    tiles: (u32, u32),
+    loc: (u32, u32),
+    size: (u32, u32),
+}
+
+fn conn_blob(drm: &DrmDevice, conn: connector::Handle, name: &str) -> Option<Vec<u8>> {
+    let props = drm.get_properties(conn).ok()?;
+    for (h, v) in props.iter() {
+        let Ok(info) = drm.get_property(*h) else { continue };
+        if info.name().to_str() == Ok(name) {
+            return if *v == 0 { None } else { drm.get_property_blob(*v).ok() };
+        }
+    }
+    None
+}
+
+/// The tiled-topology block of a DisplayID extension in an EDID (what the kernel reads for
+/// TILE), with the topology id hashed into a group.
+fn edid_tile(e: &[u8]) -> Option<TileInfo> {
+    for b in (128..e.len()).step_by(128) {
+        let blk = &e[b..(b + 128).min(e.len())];
+        if blk.len() < 8 || blk[0] != 0x70 {
+            continue;
+        }
+        let end = (5 + blk[2] as usize).min(blk.len());
+        let mut i = 5;
+        while i + 3 <= end {
+            let (tag, len) = (blk[i], blk[i + 2] as usize);
+            let p = &blk[i + 3..(i + 3 + len).min(blk.len())];
+            if (tag == 0x12 || tag == 0x28) && p.len() >= 21 {
+                let t = &p[1..4];
+                let v = (t[0] & 0xf) as u32 | (t[2] & 0x30) as u32;
+                let h = (t[0] >> 4) as u32 | ((t[2] >> 2) & 0x30) as u32;
+                let vl = (t[1] & 0xf) as u32 | (((t[2] & 0x3) as u32) << 4);
+                let hl = (t[1] >> 4) as u32 | ((((t[2] >> 2) & 0x3) as u32) << 4);
+                let w = u16::from_le_bytes([p[4], p[5]]) as u32 + 1;
+                let ht = u16::from_le_bytes([p[6], p[7]]) as u32 + 1;
+                let group = p[13..21].iter().fold(2166136261u32, |a, &x| (a ^ x as u32).wrapping_mul(16777619));
+                // Counts are stored minus one.
+                if (h + 1) * (v + 1) > 1 {
+                    return Some(TileInfo { group, tiles: (h + 1, v + 1), loc: (hl, vl), size: (w, ht) });
+                }
+            }
+            i += 3 + len;
+        }
+    }
+    None
+}
+
+fn tile_info(drm: &DrmDevice, conn: connector::Handle) -> Option<TileInfo> {
+    tile_prop(drm, conn).or_else(|| edid_tile(&conn_blob(drm, conn, "EDID")?))
+}
+
+fn tile_prop(drm: &DrmDevice, conn: connector::Handle) -> Option<TileInfo> {
+    let blob = conn_blob(drm, conn, "TILE")?;
+    let s = String::from_utf8_lossy(&blob);
+    let n: Vec<u32> = s.trim_end_matches('\0').split(':').filter_map(|p| p.trim().parse().ok()).collect();
+    (n.len() >= 8 && n[2] * n[3] > 1).then(|| TileInfo { group: n[0], tiles: (n[2], n[3]), loc: (n[4], n[5]), size: (n[6], n[7]) })
+}
+
+/// The monitor name in a connector's EDID ("LG UltraFine"), if it says one.
+fn edid_name(drm: &DrmDevice, conn: connector::Handle) -> Option<String> {
+    let e = conn_blob(drm, conn, "EDID")?;
+    (54..126).step_by(18).filter(|&i| e.len() >= i + 18 && e[i..i + 4] == [0, 0, 0, 0xfc]).find_map(|i| {
+        let t = String::from_utf8_lossy(&e[i + 5..i + 18]).split('\n').next().unwrap_or("").trim().to_string();
+        (!t.is_empty()).then_some(t)
+    })
+}
+
+fn conn_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
 struct Head {
     crtc: crtc::Handle,
     conn: connector::Handle,
@@ -54,6 +142,29 @@ struct Head {
     auto_scale: f64,
     /// Every mode the display offers (the first one preferred).
     modes: Vec<smithay::reexports::drm::control::Mode>,
+    /// A tiled display: the other streams; the picture is drawn once into `canvas` and each
+    /// stream (this head's own first, at `at`) gets its part.
+    extra: Vec<Tile>,
+    at: (i32, i32),
+    tile_size: (i32, i32),
+    canvas: Option<smithay::backend::renderer::gles::GlesTexture>,
+}
+
+impl Head {
+    fn crtcs(&self) -> impl Iterator<Item = crtc::Handle> + '_ {
+        std::iter::once(self.crtc).chain(self.extra.iter().map(|t| t.crtc))
+    }
+    fn busy(&self) -> bool {
+        self.pending || self.extra.iter().any(|t| t.pending)
+    }
+    fn clear(&mut self) {
+        if let Err(e) = self.surface.surface().clear() {
+            tracing::warn!("display off {}: {e}", self.output.name());
+        }
+        for t in &mut self.extra {
+            let _ = t.surface.surface().clear();
+        }
+    }
 }
 
 struct Udev {
@@ -82,12 +193,12 @@ impl Drop for Udev {
     /// Leaves the displays neutral for whoever comes next (the console, another session).
     fn drop(&mut self) {
         if self.active && self.gamma_kelvin.is_some_and(|k| k != 6500) {
-            for h in &self.heads {
-                if let Ok(info) = self.drm.get_crtc(h.crtc) {
+            for c in self.heads.iter().flat_map(|h| h.crtcs()) {
+                if let Ok(info) = self.drm.get_crtc(c) {
                     let len = info.gamma_length() as usize;
                     if len >= 2 {
                         let ramp: Vec<u16> = (0..len).map(|i| ((i as f64 / (len - 1) as f64) * 65535.0).round() as u16).collect();
-                        let _ = self.drm.set_gamma(h.crtc, &ramp, &ramp, &ramp);
+                        let _ = self.drm.set_gamma(c, &ramp, &ramp, &ramp);
                     }
                 }
             }
@@ -101,7 +212,11 @@ impl Udev {
             return;
         }
         let head = &mut self.heads[i];
-        if head.pending {
+        if head.busy() {
+            return;
+        }
+        if !head.extra.is_empty() {
+            self.render_tiled(state, i);
             return;
         }
         let (mut dmabuf, _age) = match head.surface.next_buffer() {
@@ -138,6 +253,61 @@ impl Udev {
         }
     }
 
+    /// A tiled display: the whole picture into the canvas, then each stream its part.
+    fn render_tiled(&mut self, state: &mut Lumen, i: usize) {
+        use smithay::backend::renderer::{Blit, Offscreen, Texture, TextureFilter};
+        use smithay::utils::{Physical, Rectangle};
+        let head = &mut self.heads[i];
+        let Some(mode) = head.output.current_mode() else { return };
+        let full = (mode.size.w, mode.size.h);
+        if head.canvas.as_ref().is_none_or(|c| (c.size().w, c.size().h) != full) {
+            head.canvas = Offscreen::<smithay::backend::renderer::gles::GlesTexture>::create_buffer(&mut self.renderer, Fourcc::Abgr8888, full.into()).ok();
+        }
+        let Some(mut canvas) = head.canvas.clone() else { return };
+        let mut cfb = match self.renderer.bind(&mut canvas) {
+            Ok(fb) => fb,
+            Err(e) => {
+                tracing::warn!("bind canvas: {e}");
+                return;
+            }
+        };
+        let cursor_only = !state.needs_redraw && !state.animating.get();
+        if let Err(e) = head.pipeline.render_output(&mut self.renderer, &mut cfb, state, &head.output, cursor_only) {
+            tracing::error!("render {}: {e}", head.output.name());
+            return;
+        }
+        super::after_render(state, &mut self.renderer, &cfb, &head.output, false);
+        let size = head.tile_size;
+        let mut feedback = Some(super::take_feedback(state, &head.output));
+        let name = head.output.name();
+        let mut parts: Vec<(&mut GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Option<smithay::desktop::utils::OutputPresentationFeedback>>, (i32, i32), &mut bool)> =
+            vec![(&mut head.surface, head.at, &mut head.pending)];
+        for t in &mut head.extra {
+            parts.push((&mut t.surface, t.at, &mut t.pending));
+        }
+        for (surface, at, pending) in parts {
+            let (mut dmabuf, _age) = match surface.next_buffer() {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!("next_buffer on {name}: {e}");
+                    continue;
+                }
+            };
+            {
+                let Ok(mut dfb) = self.renderer.bind(&mut dmabuf) else { continue };
+                let src = Rectangle::<i32, Physical>::new(at.into(), size.into());
+                let dst = Rectangle::<i32, Physical>::from_size(size.into());
+                if let Err(e) = self.renderer.blit(&cfb, &mut dfb, src, dst, TextureFilter::Nearest) {
+                    tracing::warn!("tile copy on {name}: {e}");
+                }
+            }
+            match surface.queue_buffer(None, None, feedback.take()) {
+                Ok(()) => *pending = true,
+                Err(e) => tracing::warn!("queue_buffer on {name}: {e}"),
+            }
+        }
+    }
+
     /// Renders every output that is not waiting for a vblank, if anything changed.
     fn render_idle(&mut self, state: &mut Lumen) {
         if let Some(vt) = state.vt_request.take() {
@@ -150,14 +320,18 @@ impl Udev {
             self.blanked = state.screen_off;
             for head in &mut self.heads {
                 if self.blanked {
-                    if let Err(e) = head.surface.surface().clear() {
-                        tracing::warn!("display off {}: {e}", head.output.name());
-                    }
+                    head.clear();
                 } else {
                     // The next queued frame turns the display back on.
                     head.surface.reset_buffers();
+                    for t in &mut head.extra {
+                        t.surface.reset_buffers();
+                    }
                 }
                 head.pending = false;
+                for t in &mut head.extra {
+                    t.pending = false;
+                }
             }
             state.needs_redraw = !self.blanked;
         }
@@ -172,30 +346,70 @@ impl Udev {
     /// went away; then lays the outputs out left to right (the built-in panel first).
     fn rescan(&mut self, state: &mut Lumen) {
         let Ok(res) = self.drm.resource_handles() else { return };
-        // Unplugged: forget the head (its swapchain and CRTC go with it).
-        let mut removed = false;
-        self.heads.retain(|h| {
-            let connected = self.drm.get_connector(h.conn, true).is_ok_and(|i| i.state() == connector::State::Connected);
-            if !connected {
-                tracing::info!("{}: unplugged", h.output.name());
-                state.space.unmap_output(&h.output);
-                self.display_handle.remove_global::<Lumen>(h.global.clone());
-                removed = true;
+        let connected: Vec<(connector::Handle, connector::Info)> = res
+            .connectors()
+            .iter()
+            .filter_map(|&c| self.drm.get_connector(c, true).ok().map(|i| (c, i)))
+            .filter(|(_, i)| i.state() == connector::State::Connected)
+            .collect();
+        // Turned off in settings; never every display (the built-in one stays then).
+        let mut off: Vec<String> = state.settings.current.displays.iter().filter(|d| d.off).map(|d| d.name.clone()).collect();
+        if connected.iter().all(|(_, i)| off.contains(&conn_name(i))) {
+            off.retain(|n| !n.starts_with("eDP"));
+            if connected.iter().all(|(_, i)| off.contains(&conn_name(i))) {
+                off.clear();
             }
-            connected
-        });
-        let mut added = false;
-        for &conn in res.connectors() {
-            if self.heads.iter().any(|h| h.conn == conn) {
-                continue;
-            }
-            let Ok(info) = self.drm.get_connector(conn, true) else { continue };
-            if info.state() != connector::State::Connected {
-                continue;
-            }
-            added |= self.add_connector(&res, conn, &info);
         }
-        if added || removed {
+        // Unplugged (any of its streams) or turned off: forget the head (its swapchains and CRTCs
+        // go with it).
+        let mut removed = false;
+        let is_on = |c: connector::Handle| connected.iter().any(|(h, _)| *h == c);
+        let mut gone = Vec::new();
+        for (i, h) in self.heads.iter().enumerate() {
+            let plugged = is_on(h.conn) && h.extra.iter().all(|t| is_on(t.conn));
+            if !plugged || off.contains(&h.output.name()) {
+                gone.push(i);
+            }
+        }
+        for i in gone.into_iter().rev() {
+            let mut h = self.heads.remove(i);
+            tracing::info!("{}: {}", h.output.name(), if off.contains(&h.output.name()) { "turned off" } else { "unplugged" });
+            h.clear();
+            state.space.unmap_output(&h.output);
+            self.display_handle.remove_global::<Lumen>(h.global.clone());
+            removed = true;
+        }
+        let mut added = false;
+        let mut was_off = std::mem::take(&mut state.displays_off);
+        for (conn, info) in &connected {
+            if self.heads.iter().any(|h| h.conn == *conn || h.extra.iter().any(|t| t.conn == *conn)) {
+                continue;
+            }
+            let name = conn_name(info);
+            // The other streams of a tiled display are part of its first one's head.
+            let tile = tile_info(&self.drm, *conn);
+            let group: Vec<(connector::Handle, connector::Info, TileInfo)> = match tile {
+                Some(t) => connected
+                    .iter()
+                    .filter_map(|(c, i)| tile_info(&self.drm, *c).filter(|o| o.group == t.group).map(|o| (*c, i.clone(), o)))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let complete = tile.is_some_and(|t| group.len() as u32 == t.tiles.0 * t.tiles.1);
+            if complete && tile.is_some_and(|t| t.loc != (0, 0)) {
+                continue;
+            }
+            if off.contains(&name) {
+                let label = edid_name(&self.drm, *conn).unwrap_or_else(|| name.clone());
+                state.displays_off.push((name, label));
+                continue;
+            }
+            added |= if complete { self.add_tiled(&res, &group) } else { self.add_connector(&res, *conn, info) };
+        }
+        was_off.sort();
+        let mut now_off = state.displays_off.clone();
+        now_off.sort();
+        if added || removed || was_off != now_off {
             self.layout(state);
             state.needs_redraw = true;
             state.queue_redraw();
@@ -216,6 +430,12 @@ impl Udev {
     fn apply_modes(&mut self, state: &mut Lumen) {
         let conf = state.settings.current.displays.clone();
         for h in &mut self.heads {
+            if !h.extra.is_empty() {
+                if let Some(m) = h.output.current_mode() {
+                    state.display_modes.insert(h.output.name(), vec![(m.size.w, m.size.h, (m.refresh as f64 / 1000.0).round() as i32)]);
+                }
+                continue;
+            }
             let hz = |m: &smithay::reexports::drm::control::Mode| m.vrefresh() as i32;
             let list: Vec<crate::displays::ModeHz> = {
                 let mut v: Vec<_> = h.modes.iter().map(|m| (m.size().0 as i32, m.size().1 as i32, hz(m))).collect();
@@ -253,8 +473,8 @@ impl Udev {
 
     /// A head for one connected display: preferred mode, a free CRTC, a swapchain.
     fn add_connector(&mut self, res: &smithay::reexports::drm::control::ResourceHandles, conn: connector::Handle, info: &connector::Info) -> bool {
-        let used: Vec<crtc::Handle> = self.heads.iter().map(|h| h.crtc).collect();
-        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        let used: Vec<crtc::Handle> = self.heads.iter().flat_map(|h| h.crtcs()).collect();
+        let name = conn_name(info);
         let crtc = info
             .encoders()
             .iter()
@@ -297,13 +517,98 @@ impl Udev {
         } else {
             1.0
         };
-        let output = Output::new(name.clone(), PhysicalProperties { size: (mm_w as i32, mm_h as i32).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model: name.clone() });
+        let model = edid_name(&self.drm, conn).unwrap_or_else(|| name.clone());
+        let output = Output::new(name.clone(), PhysicalProperties { size: (mm_w as i32, mm_h as i32).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model });
         let out_mode = Mode { size: (w as i32, h as i32).into(), refresh: mode.vrefresh() as i32 * 1000 };
         let global = output.create_global::<Lumen>(&self.display_handle);
         output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
         output.set_preferred(out_mode);
         tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
-        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false, auto_scale: scale, modes });
+        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false, auto_scale: scale, modes, extra: Vec::new(), at: (0, 0), tile_size: (w as i32, h as i32), canvas: None });
+        true
+    }
+
+    /// One head for a tiled display: a CRTC and swapchain per stream, each in its tile's mode;
+    /// one output the size of the whole panel.
+    fn add_tiled(&mut self, res: &smithay::reexports::drm::control::ResourceHandles, group: &[(connector::Handle, connector::Info, TileInfo)]) -> bool {
+        let mut used: Vec<crtc::Handle> = self.heads.iter().flat_map(|h| h.crtcs()).collect();
+        let mut tiles: Vec<Tile> = Vec::new();
+        let mut first = group.to_vec();
+        first.sort_by_key(|(_, _, t)| (t.loc.1, t.loc.0));
+        let t0 = first[0].2;
+        let mut refresh = 60;
+        for (conn, info, t) in &first {
+            let name = conn_name(info);
+            let crtc = info
+                .encoders()
+                .iter()
+                .filter_map(|e| self.drm.get_encoder(*e).ok())
+                .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
+                .find(|c| !used.contains(c));
+            let Some(crtc) = crtc else {
+                tracing::warn!("{name}: no free CRTC for its tile");
+                return false;
+            };
+            used.push(crtc);
+            let Some(&mode) = info
+                .modes()
+                .iter()
+                .filter(|m| m.size() == (t.size.0 as u16, t.size.1 as u16))
+                .max_by_key(|m| (m.mode_type().contains(ModeTypeFlags::PREFERRED), m.vrefresh()))
+            else {
+                tracing::warn!("{name}: no {}x{} mode for its tile", t.size.0, t.size.1);
+                return false;
+            };
+            refresh = mode.vrefresh();
+            let drm_surface = match self.drm.create_surface(crtc, mode, &[*conn]) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("{name}: {e}");
+                    return false;
+                }
+            };
+            let surface = match GbmBufferedSurface::new(drm_surface, self.allocator.clone(), &[Fourcc::Xrgb8888, Fourcc::Argb8888], self.render_formats.iter().copied()) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("{name}: swapchain: {e}");
+                    return false;
+                }
+            };
+            tiles.push(Tile { crtc, conn: *conn, surface, pending: false, at: ((t.loc.0 * t.size.0) as i32, (t.loc.1 * t.size.1) as i32) });
+        }
+        let (conn, info, _) = &first[0];
+        let name = conn_name(info);
+        let (w, h) = ((t0.tiles.0 * t0.size.0) as i32, (t0.tiles.1 * t0.size.1) as i32);
+        let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+        let scale = if mm_w > 0 {
+            let ppi = w as f64 / (mm_w as f64 / 25.4);
+            ((ppi / 110.0) * 4.0).round().clamp(4.0, 12.0) / 4.0
+        } else {
+            2.0
+        };
+        let model = edid_name(&self.drm, *conn).unwrap_or_else(|| name.clone());
+        let output = Output::new(name.clone(), PhysicalProperties { size: (mm_w as i32, mm_h as i32).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model });
+        let out_mode = Mode { size: (w, h).into(), refresh: refresh as i32 * 1000 };
+        let global = output.create_global::<Lumen>(&self.display_handle);
+        output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
+        output.set_preferred(out_mode);
+        tracing::info!("{name}: tiled {}x{} from {} streams ({}x{} each) @{refresh}Hz, scale {scale}", w, h, tiles.len(), t0.size.0, t0.size.1);
+        let main = tiles.remove(0);
+        self.heads.push(Head {
+            crtc: main.crtc,
+            conn: main.conn,
+            global,
+            output,
+            surface: main.surface,
+            pipeline: Pipeline::default(),
+            pending: false,
+            auto_scale: scale,
+            modes: Vec::new(),
+            at: main.at,
+            extra: tiles,
+            tile_size: (t0.size.0 as i32, t0.size.1 as i32),
+            canvas: None,
+        });
         true
     }
 
@@ -315,8 +620,8 @@ impl Udev {
         }
         self.gamma_kelvin = Some(want);
         let [r, g, b] = crate::settings::kelvin_rgb(want);
-        for h in &self.heads {
-            let len = match self.drm.get_crtc(h.crtc) {
+        for (c, h) in self.heads.iter().flat_map(|h| h.crtcs().map(move |c| (c, h))) {
+            let len = match self.drm.get_crtc(c) {
                 Ok(info) => info.gamma_length() as usize,
                 Err(e) => {
                     tracing::warn!("gamma: {e}");
@@ -327,7 +632,7 @@ impl Udev {
                 continue;
             }
             let ramp = |k: f64| -> Vec<u16> { (0..len).map(|i| ((i as f64 / (len - 1) as f64) * k * 65535.0).round() as u16).collect() };
-            match self.drm.set_gamma(h.crtc, &ramp(r), &ramp(g), &ramp(b)) {
+            match self.drm.set_gamma(c, &ramp(r), &ramp(g), &ramp(b)) {
                 Ok(()) => tracing::info!("night shift: {} at {want} K", h.output.name()),
                 Err(e) => tracing::warn!("gamma on {}: {e}", h.output.name()),
             }
@@ -337,10 +642,12 @@ impl Udev {
     fn render_all(&mut self, state: &mut Lumen) {
         self.apply_gamma(state);
         if self.arranged.as_ref() != Some(&state.settings.current.displays) {
+            // A display turned on or off, then the arrangement.
+            self.rescan(state);
             self.layout(state);
         }
         // A head still waiting for its last flip draws at that vblank: keep the request.
-        if self.heads.iter().any(|h| h.pending) {
+        if self.heads.iter().any(|h| h.busy()) {
             return;
         }
         let cheap = !state.needs_redraw && !state.animating.get();
@@ -390,6 +697,17 @@ impl Udev {
     }
 
     fn vblank(&mut self, state: &mut Lumen, crtc: crtc::Handle, meta: Option<smithay::backend::drm::DrmEventMetadata>) {
+        // Another stream of a tiled display: it is free again; draw once all its streams are.
+        if let Some(t) = self.heads.iter_mut().flat_map(|h| h.extra.iter_mut()).find(|t| t.crtc == crtc) {
+            if let Err(e) = t.surface.frame_submitted() {
+                tracing::warn!("frame_submitted: {e}");
+            }
+            t.pending = false;
+            if !self.blanked && (state.needs_redraw || state.animating.get() || state.cursor_moved) {
+                self.render_all(state);
+            }
+            return;
+        }
         let Some(i) = self.heads.iter().position(|h| h.crtc == crtc) else {
             return;
         };
@@ -561,4 +879,24 @@ pub fn init(
     state.needs_redraw = true;
     udev.borrow_mut().render_idle(state);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_displayid_tiles() {
+        // EDID base block, then a DisplayID extension with a tiled topology block: 2x1 tiles,
+        // this one at (1, 0), 2560x2880.
+        let mut e = vec![0u8; 256];
+        let x = &mut e[128..];
+        x[0] = 0x70;
+        x[1] = 0x12;
+        x[2] = 3 + 22;
+        let blk = [0x12u8, 0, 22, 0x00, 0x10, 0x10, 0x00, 0xff, 0x09, 0x3f, 0x0b, 0, 0, 0, 0, 0, 0x1e, 0x6d, 0, 0x5b, 0x5b, 1, 2, 3, 4];
+        x[5..5 + blk.len()].copy_from_slice(&blk);
+        let t = edid_tile(&e).unwrap();
+        assert_eq!((t.tiles, t.loc, t.size), ((2, 1), (1, 0), (2560, 2880)));
+    }
 }

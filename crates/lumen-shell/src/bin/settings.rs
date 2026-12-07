@@ -113,13 +113,16 @@ struct DisplayConf {
     side: Option<String>,
     at: Option<(i32, i32)>,
     mode: Option<(i32, i32, i32)>,
+    off: bool,
 }
 
 impl DisplayConf {
     fn parse(name: &str, val: &str) -> DisplayConf {
         let mut d = DisplayConf { name: name.to_string(), ..Default::default() };
         for w in val.split([' ', ',']).filter(|w| !w.is_empty()) {
-            if let Some(xy) = w.strip_prefix("at:") {
+            if w == "off" {
+                d.off = true;
+            } else if let Some(xy) = w.strip_prefix("at:") {
                 if let Some((x, y)) = xy.split_once(':') {
                     d.at = x.parse().ok().zip(y.parse().ok());
                 }
@@ -138,6 +141,9 @@ impl DisplayConf {
     }
     fn text(&self) -> String {
         let mut words = Vec::new();
+        if self.off {
+            words.push("off".to_string());
+        }
         if let Some(s) = self.scale {
             words.push(s.to_string());
         }
@@ -282,6 +288,8 @@ struct Screen {
     scale: f64,
     at: (i32, i32),
     size: (i32, i32),
+    /// Connected but turned off.
+    off: bool,
 }
 
 fn screens() -> Vec<Screen> {
@@ -306,6 +314,7 @@ fn screens() -> Vec<Screen> {
                 scale: d["scale"].as_f64().unwrap_or(1.0),
                 at: pair(&d["at"]).unwrap_or((0, 0)),
                 size: pair(&d["size"])?,
+                off: d["off"].as_bool().unwrap_or(false),
             })
         })
         .collect()
@@ -413,6 +422,8 @@ enum Item {
     Res(usize),
     Hz(usize),
     Brightness,
+    /// Use This Display (on/off).
+    Use,
     Night,
     NightAuto,
     Warmth,
@@ -433,6 +444,7 @@ fn key(item: Item, part: u64) -> u64 {
         Item::Speed => 402,
         Item::Magnify => 403,
         Item::Brightness => 404,
+        Item::Use => 408,
         Item::Night => 405,
         Item::NightAuto => 406,
         Item::Warmth => 407,
@@ -547,6 +559,11 @@ impl Settings {
             Page::Displays => {
                 let Some(s) = self.screen() else { return Vec::new() };
                 let mut rows: Vec<(&'static str, Vec<(String, Control)>)> = Vec::new();
+                // Any display but the last one in use can be turned off.
+                let others_on = self.screens.iter().any(|o| o.name != s.name && !o.off);
+                if s.off {
+                    return vec![("", vec![("Use This Display".into(), Control::Switch(Item::Use, false))])];
+                }
                 // Resolutions this display offers (largest first, a handful).
                 let mut sizes: Vec<(i32, i32)> = Vec::new();
                 for m in &s.modes {
@@ -556,6 +573,9 @@ impl Settings {
                 }
                 sizes.truncate(4);
                 let mut first = Vec::new();
+                if others_on {
+                    first.push(("Use This Display".into(), Control::Switch(Item::Use, true)));
+                }
                 if sizes.len() > 1 {
                     first.push(("Resolution".into(), Control::Segments(sizes.iter().enumerate().map(|(i, (w, h))| (Item::Res(i), format!("{w}×{h}"), (s.mode.0, s.mode.1) == (*w, *h))).collect())));
                 }
@@ -617,6 +637,14 @@ impl Settings {
             Item::Pick(i) => {
                 self.pick = i;
                 return;
+            }
+            Item::Use => {
+                if let Some(s) = &shown {
+                    let others_on = self.screens.iter().any(|o| o.name != s.name && !o.off);
+                    if s.off || others_on {
+                        v.display(&s.name).off = !s.off;
+                    }
+                }
             }
             Item::Scale(i) => {
                 if let Some(s) = &shown {
@@ -875,13 +903,13 @@ impl Settings {
         let mh = 170.0;
         y += 8.0;
         c.rounded_rect(X0, y, CW, mh, 14.0, [0.0, 0.0, 0.0, 0.28]);
-        let (minx, miny, maxx, maxy) = self.screens.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |a, s| (a.0.min(s.at.0), a.1.min(s.at.1), a.2.max(s.at.0 + s.size.0), a.3.max(s.at.1 + s.size.1)));
+        let (minx, miny, maxx, maxy) = self.screens.iter().filter(|s| !s.off).fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |a, s| (a.0.min(s.at.0), a.1.min(s.at.1), a.2.max(s.at.0 + s.size.0), a.3.max(s.at.1 + s.size.1)));
         let (bw, bh) = ((maxx - minx).max(1) as f32, (maxy - miny).max(1) as f32);
         // Room around so a display can be dragged to any side.
         let k = ((CW - 60.0) / (bw * 1.8)).min((mh - 30.0) / (bh * 1.6)).min(0.12);
         let ox = X0 + CW / 2.0 - (minx as f32 + bw / 2.0) * k;
         let oy = y + mh / 2.0 - (miny as f32 + bh / 2.0) * k;
-        for (i, s) in self.screens.iter().enumerate() {
+        for (i, s) in self.screens.iter().enumerate().filter(|(_, s)| !s.off) {
             let (mut sx, mut sy) = (s.at.0 as f32, s.at.1 as f32);
             if let (Some((d, _, _)), Some((px, py))) = (self.map_drag, self.map_pos) {
                 if d == i {
@@ -910,12 +938,15 @@ impl Settings {
         y += mh + 14.0;
         // Which display the rest is about.
         if self.screens.len() > 1 {
-            let opts: Vec<(Item, String, bool)> = self.screens.iter().enumerate().map(|(i, s)| (Item::Pick(i), if s.builtin { "Built-in Display".to_string() } else { s.label.clone() }, i == self.pick)).collect();
+            let opts: Vec<(Item, String, bool)> = self.screens.iter().enumerate().map(|(i, s)| (Item::Pick(i), format!("{}{}", if s.builtin { "Built-in Display" } else { &s.label }, if s.off { " (Off)" } else { "" }), i == self.pick)).collect();
             let w: f32 = opts.iter().map(|o| self.font.width(&o.1, 12.0) + 22.0).sum::<f32>() + 4.0;
             self.segments(c, opts, X0 + CW / 2.0 + w / 2.0, y, hits);
             y += 40.0;
         }
         let Some(s) = self.screen().cloned() else { return y };
+        if s.off {
+            return y;
+        }
         // "Larger Text … More Space": each scale's look-alike size.
         let n = SCALES.len() as f32;
         let gap = 10.0;

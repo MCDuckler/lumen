@@ -1,5 +1,5 @@
-//! Where the displays sit and how they scale: settings.conf `display.NAME = [SCALE] [left|right|
-//! above|below] [at:X,Y] [WxH@HZ]` (e.g. `display.DP-2 = 1.5 left 2560x1440@144`); unset = the
+//! Where the displays sit and how they scale: settings.conf `display.NAME = [off] [SCALE] [left|right|
+//! above|below] [at:X,Y] [WxH@HZ]` (`off`: connected but not used) (e.g. `display.DP-2 = 1.5 left 2560x1440@144`); unset = the
 //! backend's own scale and mode, to the right. `at:X,Y` (logical points, the main display's
 //! top-left = 0,0) is where Settings' arrangement map put it; it wins over the side.
 //! What there is goes to $XDG_RUNTIME_DIR/lumen-displays.json for Settings.
@@ -29,6 +29,8 @@ pub struct Display {
     pub at: Option<(i32, i32)>,
     /// Resolution and refresh (Hz) wanted; None = the display's preferred mode.
     pub mode: Option<(i32, i32, i32)>,
+    /// Not driven at all (Settings › Displays › Use This Display off).
+    pub off: bool,
 }
 
 /// One mode a display offers: width, height, refresh in Hz (rounded).
@@ -50,6 +52,7 @@ pub fn parse(name: &str, v: &str) -> Display {
             "right" => d.side = Side::Right,
             "above" => d.side = Side::Above,
             "below" => d.side = Side::Below,
+            "off" => d.off = true,
             n if n.starts_with("at:") => {
                 if let Some((x, y)) = n[3..].split_once(':').or_else(|| n[3..].split_once('/')) {
                     if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
@@ -179,6 +182,13 @@ fn publish(state: &Lumen, outputs: &[(Output, f64)]) {
             })
         })
         .collect();
+    let mut list = list;
+    for (name, label) in &state.displays_off {
+        list.push(serde_json::json!({
+            "name": name, "label": label, "main": false, "builtin": name.starts_with("eDP"), "off": true,
+            "mode": [0, 0, 0], "modes": [], "scale": 1.0, "auto_scale": 1.0, "at": [0, 0], "size": [0, 0], "mm": [0, 0],
+        }));
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let path = dir.join("lumen-displays.json");
     let tmp = dir.join(".lumen-displays.json.tmp");

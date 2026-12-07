@@ -152,3 +152,7 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] An Electron app (VS Code, Vesktop) runs native Wayland; with "native title bar" it gets Lumen's traffic lights.
 - [ ] Control Center › Energy Mode: an app with only a tray icon (or music player without window) is listed under "Running in the Background"; Quit closes it.
 - [ ] GTK app (Nautilus, Calculator) over another window: that window shows through frosted, glass rim along the edge; menus/popovers are glass over the app.
+
+## Displays (2026-12-07)
+- [ ] LG UltraFine 5K plugged in: ONE display "LG UltraFine" 5120x2880 (scale 2), not two halves; both halves show one picture, no seam/tear between them. Log: `tiled 5120x2880 from 2 streams`.
+- [ ] Settings › Displays › pick a display › Use This Display off: it goes dark, its windows move to the other display; listed as "(Off)"; switch on brings it back. The last display in use has no switch.

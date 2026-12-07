@@ -124,6 +124,8 @@ pub struct Lumen {
     pub settings: crate::settings::Watch,
     /// Each display's modes (from the backend), for Settings.
     pub display_modes: std::collections::HashMap<String, Vec<crate::displays::ModeHz>>,
+    /// Connected displays turned off in settings: (name, label), for Settings to turn back on.
+    pub displays_off: Vec<(String, String)>,
     /// Only a real session locks when idle.
     pub idle_lock_allowed: bool,
     /// libinput devices, configured from the settings.
@@ -249,6 +251,7 @@ impl Lumen {
                 crate::handlers::screencopy::Screencopy::new(&display_handle_x)
             },
             display_modes: Default::default(),
+            displays_off: Vec::new(),
             settings: crate::settings::Watch { mtime: None, pinned: Default::default(), current: Default::default(), wallpaper_gen: 0 },
             idle_lock_allowed: false,
             #[cfg(feature = "udev")]
