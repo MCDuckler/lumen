@@ -117,12 +117,16 @@ placessidebar row:selected:not(#glass) {
 
 /* Content: one veil over the glass (as Finder: content mostly solid, sidebar clear).
  * Views nest (columnview > listview.view > row > cell), so only the outermost gets it. */
-.view:not(#glass),
+/* File and item lists read as solid panes; any other view (a calculator's tape, a
+ * settings list) only a light veil, so it stays part of the glass. */
 gridview:not(#glass),
 columnview:not(#glass),
-textview > text:not(#glass),
-.history-view:not(#glass) {
+textview > text:not(#glass) {
   background-color: rgba(20, 20, 22, 0.80);
+}
+.view:not(#glass),
+.history-view:not(#glass) {
+  background-color: rgba(20, 20, 22, 0.18);
 }
 .view .view:not(#glass),
 columnview listview:not(#glass),
@@ -329,3 +333,72 @@ toast:not(#glass),
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
   color: #f5f5f7;
 }
+
+/* ── macOS details (after the generic rules, and as specific, so these win) ───────── */
+/* Traffic lights: bare 12 px dots, 8 px apart, no button behind them. */
+windowcontrols > button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass),
+windowcontrols > button.flat:not(.link):not(#glass),
+windowcontrols > button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass):hover,
+windowcontrols > button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass):active {
+  background: none;
+  box-shadow: none;
+  border: none;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 4px;
+  margin: 0;
+}
+windowcontrols > button > image:not(#glass) { min-width: 12px; min-height: 12px; }
+windowcontrols.start:not(#glass) { margin-left: 6px; margin-right: 6px; }
+
+/* Toolbar buttons: borderless, as in a macOS toolbar; a soft capsule only on hover. */
+headerbar button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass),
+headerbar menubutton > button:not(#glass),
+headerbar dropdown > button:not(#glass),
+headerbar .linked > button:not(#glass) {
+  background-color: transparent;
+  box-shadow: none;
+  border-radius: 8px;
+}
+headerbar button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass):hover,
+headerbar menubutton > button:hover:not(#glass),
+headerbar dropdown > button:hover:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.10);
+}
+headerbar button:not(.flat):not(.link):not(.titlebutton):not(.suggested-action):not(.destructive-action):not(#glass):active,
+headerbar button:checked:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+headerbar button:disabled:not(#glass) { opacity: 0.35; }
+headerbar dropdown > button:not(#glass) label,
+headerbar menubutton > button:not(#glass) label { font-weight: 600; }
+
+/* Text fields: a quiet frosted well with a hairline, rounded. */
+entry:not(#glass),
+.search-entry:not(#glass),
+searchentry:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+  border-radius: 8px;
+}
+
+/* Calculator: the display is the glass itself (as macOS Calculator), not boxes on it. */
+mathdisplay:not(#glass) {
+  background-color: transparent;
+}
+mathdisplay .view:not(#glass),
+mathdisplay textview:not(#glass),
+mathdisplay textview > text:not(#glass),
+mathdisplay scrolledwindow:not(#glass),
+mathdisplay listview:not(#glass),
+mathdisplay list:not(#glass),
+mathdisplay row:not(:selected):not(#glass),
+mathdisplay entry:not(#glass),
+mathdisplay box:not(#glass),
+mathdisplay button:not(#glass) {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  border: none;
+}
+mathdisplay textview > text:not(#glass) { font-size: 28px; font-weight: 300; }
