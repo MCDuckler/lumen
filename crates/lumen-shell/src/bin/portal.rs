@@ -4,7 +4,9 @@
 //! (another XDG_CURRENT_DESKTOP) never see them:
 //! - window buttons on the left, as macOS's traffic lights (GTK and libadwaita header bars);
 //! - Lumen's blue accent (libadwaita 1.6+, Qt via the portal).
-//! Everything else (dark mode, fonts) comes from the GTK backend.
+//! - dark or light, from GNOME's color-scheme setting (the GTK backend does not answer it in
+//!   a Lumen session, so apps fell back to light); changes are signalled within 2 s.
+//! Everything else (fonts) comes from the GTK backend.
 
 use std::collections::HashMap;
 
@@ -16,9 +18,32 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 /// Lumen's accent (the menus' and switches' blue), as the portal's RGB in 0..1.
 const ACCENT: (f64, f64, f64) = (0.04, 0.52, 1.0);
 
+/// GNOME's color-scheme setting: "prefer-dark", "prefer-light" or "default".
+fn scheme() -> String {
+    std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|t| t.trim().trim_matches('\'').to_string())
+        .unwrap_or_else(|| "default".into())
+}
+
+/// The portal's appearance color-scheme: 0 no preference, 1 dark, 2 light.
+fn scheme_code(s: &str) -> u32 {
+    match s {
+        "prefer-dark" => 1,
+        "prefer-light" => 2,
+        _ => 0,
+    }
+}
+
 fn values() -> Vec<(&'static str, &'static str, OwnedValue)> {
     let s = |v: &str| OwnedValue::try_from(Value::from(v.to_string())).unwrap();
+    let sc = scheme();
     vec![
+        ("org.freedesktop.appearance", "color-scheme", OwnedValue::from(scheme_code(&sc))),
+        ("org.gnome.desktop.interface", "color-scheme", s(&sc)),
         ("org.gnome.desktop.wm.preferences", "button-layout", s("close,minimize,maximize:")),
         ("org.freedesktop.appearance", "accent-color", OwnedValue::try_from(Value::from(ACCENT)).unwrap()),
         ("org.gnome.desktop.interface", "accent-color", s("blue")),
@@ -68,8 +93,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(zbus::fdo::RequestNameReply::PrimaryOwner) | Ok(zbus::fdo::RequestNameReply::AlreadyOwner) => {}
         _ => return Ok(()),
     }
+    // Dark mode toggled (Control Center, GNOME Settings): tell the apps.
+    let mut last = scheme();
     loop {
-        std::thread::park();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let now = scheme();
+        if now != last {
+            last = now.clone();
+            let ctx = zbus::object_server::SignalEmitter::new(conn.inner(), PATH)?;
+            let a = Value::from(scheme_code(&now));
+            let g = Value::from(now.as_str());
+            let _ = zbus::block_on(ctx.emit("org.freedesktop.impl.portal.Settings", "SettingChanged", &("org.freedesktop.appearance", "color-scheme", a)));
+            let _ = zbus::block_on(ctx.emit("org.freedesktop.impl.portal.Settings", "SettingChanged", &("org.gnome.desktop.interface", "color-scheme", g)));
+        }
     }
 }
 
