@@ -71,8 +71,8 @@ pub struct Pipeline {
     /// What was under the glass when the blur was last made; equal means the blur is current.
     blur_key: Option<BlurKey>,
     bars: std::collections::HashMap<crate::titlebar::Look, GlesTexture>,
-    /// Blur behind app windows: the wallpaper and desktop layers only (other windows do not show
-    /// through), made again only when those change.
+    /// Blur behind app windows: a copy of everything drawn under the window so far (other
+    /// windows too), blurred just around it.
     wscene: Option<GlesTexture>,
     wdown: Vec<GlesTexture>,
     wup: Vec<GlesTexture>,
@@ -81,7 +81,6 @@ pub struct Pipeline {
     osd_tex: Option<(crate::osd::Look, GlesTexture)>,
     /// When backdrop brightness was last measured for glass clients.
     luma_at: Option<std::time::Instant>,
-    wblur_key: Option<(u64, Vec<(smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter)>, usize, f32)>,
     /// The last frame without the pointer: when only the pointer moved, this is copied out and
     /// the pointer drawn on it (no scene, no glass).
     scene_cache: Option<GlesTexture>,
@@ -123,7 +122,6 @@ impl Pipeline {
             Offscreen::<GlesTexture>::create_buffer(r, Fourcc::Abgr8888, Size::<i32, BufferCoord>::from((w.max(1), h.max(1))))
         };
         self.blur_key = None;
-        self.wblur_key = None;
         self.scene_cache = None;
         self.scene_cache_ok = false;
         self.wscene = Some(make(renderer, size.w, size.h)?);
@@ -156,53 +154,6 @@ impl Pipeline {
     /// The wallpaper and desktop layers, blurred (for blur behind app windows). Cached until
     /// they change.
     #[allow(clippy::too_many_arguments)]
-    fn window_blur(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        state: &Lumen,
-        wallpaper: Option<&GlesTexture>,
-        below: &[Elem],
-        size: Size<i32, Physical>,
-        scale: f64,
-        passes: usize,
-        dim: f32,
-    ) -> Result<Option<GlesTexture>, GlesError> {
-        let key = (state.settings.wallpaper_gen, below.iter().map(|e| (e.id().clone(), e.current_commit())).collect::<Vec<_>>(), passes, dim);
-        let result = if passes == 1 { self.wdown.first().cloned() } else { self.wup.last().cloned() };
-        if self.wblur_key.as_ref() == Some(&key) {
-            return Ok(result);
-        }
-        let Some(mut scene) = self.wscene.clone() else {
-            return Ok(None);
-        };
-        {
-            let mut fb = renderer.bind(&mut scene)?;
-            let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
-            frame.clear(Color32F::new(0.05, 0.05, 0.06, 1.0), &[Rectangle::from_size(size)])?;
-            if let Some(wp) = wallpaper {
-                draw_cover(&mut frame, wp, size)?;
-            }
-            draw_elements(&mut frame, below, scale)?;
-            if dim > 0.0 {
-                frame.draw_solid(Rectangle::from_size(size), &[Rectangle::from_size(size)], Color32F::new(0.0, 0.0, 0.0, dim))?;
-            }
-            let _ = frame.finish()?;
-        }
-        let programs = self.programs.as_ref().unwrap();
-        let all = [Rectangle::<i32, Physical>::from_size(size)];
-        let mut src = scene;
-        for dst in &self.wdown {
-            pass(renderer, &src, &mut dst.clone(), &programs.down, 1.0, &all, size)?;
-            src = dst.clone();
-        }
-        for dst in &self.wup {
-            pass(renderer, &src, &mut dst.clone(), &programs.up, 1.0, &all, size)?;
-            src = dst.clone();
-        }
-        self.wblur_key = Some(key);
-        Ok(result)
-    }
-
     fn wallpaper(&mut self, renderer: &mut GlesRenderer, state: &Lumen) -> Option<GlesTexture> {
         if self.wallpaper_gen != state.settings.wallpaper_gen {
             self.wallpaper_gen = state.settings.wallpaper_gen;
@@ -431,31 +382,107 @@ impl Pipeline {
         }
 
         let dim = state.overview.as_ref().map(|o| 0.3 * o.progress().clamp(0.0, 1.0) as f32).unwrap_or(0.0);
-        // 0. Blur behind app windows that asked for it.
-        let wblur = if windows.iter().any(|w| !w.blur.is_empty()) {
-            self.window_blur(renderer, state, wallpaper.as_ref(), &below, size, scale, passes, dim)?
-        } else {
-            None
-        };
-        for w in &mut windows {
-            w.backdrop = wblur.clone();
-        }
         // 1. The scene under the glass. With an untransformed output it goes straight into the
         // output buffer and only the parts glass needs are copied into the backdrop (one
         // full-screen pass less); otherwise into the backdrop, copied out in step 3.
+        //
+        // Windows that asked for blur behind them (GTK glass, Lumen's own windows) cut the scene
+        // into parts: what is drawn before such a window, other windows included, is blurred
+        // around it and drawn under it as window glass, then the window and those above follow.
         let direct = transform == Transform::Normal && std::env::var_os("LUMEN_NO_DIRECT").is_none();
         let mut backdrop = self.backdrop.clone().unwrap();
         {
             let programs = self.programs.as_ref().unwrap();
-            if direct {
-                let mut frame = renderer.render(target, size, Transform::Normal)?;
-                draw_scene(&mut frame, programs, wallpaper.as_ref(), &below, &windows, size, scale, dim)?;
-                let _ = frame.finish()?;
-            } else {
-                let mut fb = renderer.bind(&mut backdrop)?;
-                let mut frame = renderer.render(&mut fb, size, Transform::Normal)?;
-                draw_scene(&mut frame, programs, wallpaper.as_ref(), &below, &windows, size, scale, dim)?;
-                let _ = frame.finish()?;
+            let (wscene, wdown, wup) = (self.wscene.clone(), self.wdown.clone(), self.wup.clone());
+            macro_rules! on_scene {
+                (|$f:ident| $body:expr) => {{
+                    if direct {
+                        let mut $f = renderer.render(target, size, Transform::Normal)?;
+                        $body;
+                        let _ = $f.finish()?;
+                    } else {
+                        let mut fb = renderer.bind(&mut backdrop)?;
+                        let mut $f = renderer.render(&mut fb, size, Transform::Normal)?;
+                        $body;
+                        let _ = $f.finish()?;
+                    }
+                }};
+            }
+            // Each window, then its popups; a step whose glass needs what is drawn so far
+            // blurred starts a new part of the scene.
+            let mut steps: Vec<(usize, bool, bool)> = Vec::new();
+            for (i, w) in windows.iter().enumerate() {
+                steps.push((i, false, !w.blur.is_empty()));
+                if !w.popups.is_empty() {
+                    steps.push((i, true, !w.popup_blur.is_empty()));
+                }
+            }
+            let reach = (2i32 << passes) * 2 + (24.0 * scale) as i32;
+            let mut s = 0usize;
+            let mut base = true;
+            loop {
+                if !base {
+                    let (i, pop, _) = steps[s];
+                    let rects = if pop { &windows[i].popup_blur } else { &windows[i].blur };
+                    let areas: Vec<Rectangle<i32, Physical>> = rects
+                        .iter()
+                        .filter_map(|(r, _)| {
+                            let (x0, y0) = (r.loc.x.floor() as i32 - reach, r.loc.y.floor() as i32 - reach);
+                            let (x1, y1) = ((r.loc.x + r.size.w).ceil() as i32 + reach, (r.loc.y + r.size.h).ceil() as i32 + reach);
+                            Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(full)
+                        })
+                        .collect();
+                    if let (Some(mut scene), false) = (wscene.clone(), areas.is_empty()) {
+                        use smithay::backend::renderer::{Blit, TextureFilter};
+                        {
+                            let mut sfb = renderer.bind(&mut scene)?;
+                            if direct {
+                                for a in &areas {
+                                    renderer.blit(&*target, &mut sfb, *a, *a, TextureFilter::Nearest)?;
+                                }
+                            } else {
+                                let bfb = renderer.bind(&mut backdrop)?;
+                                for a in &areas {
+                                    renderer.blit(&bfb, &mut sfb, *a, *a, TextureFilter::Nearest)?;
+                                }
+                            }
+                        }
+                        let mut src = scene;
+                        for (j, dst) in wdown.iter().chain(wup.iter()).enumerate() {
+                            let program = if j < wdown.len() { &programs.down } else { &programs.up };
+                            pass(renderer, &src, &mut dst.clone(), program, 1.0, &areas, size)?;
+                            src = dst.clone();
+                        }
+                        if pop {
+                            windows[i].popup_backdrop = Some(src);
+                        } else {
+                            windows[i].backdrop = Some(src);
+                        }
+                    }
+                }
+                let mut e = if base { s } else { s + 1 };
+                while e < steps.len() && !steps[e].2 {
+                    e += 1;
+                }
+                let part = &steps[s..e];
+                let windows = &windows;
+                on_scene!(|frame| {
+                    if base {
+                        draw_scene(&mut frame, programs, wallpaper.as_ref(), &below, &[], size, scale, dim, true)?;
+                    }
+                    for &(i, pop, _) in part {
+                        if pop {
+                            draw_popups(&mut frame, programs, &windows[i], size, scale)?;
+                        } else {
+                            draw_window(&mut frame, programs, &windows[i], size, scale)?;
+                        }
+                    }
+                });
+                base = false;
+                s = e;
+                if s >= steps.len() {
+                    break;
+                }
             }
         }
 
@@ -851,17 +878,22 @@ fn draw_scene(
     size: Size<i32, Physical>,
     scale: f64,
     dim: f32,
+    // Clear and draw the desktop first (the first part of the scene).
+    base: bool,
 ) -> Result<(), GlesError> {
-    frame.clear(Color32F::new(0.05, 0.05, 0.06, 1.0), &[Rectangle::from_size(size)])?;
-    if let Some(wp) = wallpaper {
-        draw_cover(frame, wp, size)?;
-    }
-    draw_elements(frame, below, scale)?;
-    if dim > 0.0 {
-        frame.draw_solid(Rectangle::from_size(size), &[Rectangle::from_size(size)], Color32F::new(0.0, 0.0, 0.0, dim))?;
+    if base {
+        frame.clear(Color32F::new(0.05, 0.05, 0.06, 1.0), &[Rectangle::from_size(size)])?;
+        if let Some(wp) = wallpaper {
+            draw_cover(frame, wp, size)?;
+        }
+        draw_elements(frame, below, scale)?;
+        if dim > 0.0 {
+            frame.draw_solid(Rectangle::from_size(size), &[Rectangle::from_size(size)], Color32F::new(0.0, 0.0, 0.0, dim))?;
+        }
     }
     for w in windows {
         draw_window(frame, programs, w, size, scale)?;
+        draw_popups(frame, programs, w, size, scale)?;
     }
     Ok(())
 }
@@ -946,14 +978,19 @@ pub struct WindowDraw {
     blur: Vec<(Rectangle<f64, Physical>, f64)>,
     /// The blurred desktop to draw there.
     backdrop: Option<GlesTexture>,
+    /// The window's popups (menus, popovers), back to front, drawn after it; their blur rects
+    /// and the blur of everything under them, the window included.
+    popups: Vec<RescaleRenderElement<WinElem>>,
+    popup_blur: Vec<(Rectangle<f64, Physical>, f64)>,
+    popup_backdrop: Option<GlesTexture>,
 }
 
 /// Window corner radius, logical px (macOS Tahoe: ~16 for plain windows).
 const WINDOW_RADIUS: f64 = 16.0;
 
 impl WindowDraw {
-    fn elems(&self) -> &[RescaleRenderElement<WinElem>] {
-        &self.elems
+    fn elems(&self) -> impl Iterator<Item = &RescaleRenderElement<WinElem>> {
+        self.elems.iter().chain(self.popups.iter())
     }
 }
 
@@ -963,7 +1000,7 @@ fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Prog
         return Ok(());
     };
     for (r, radius) in &w.blur {
-        let region = GlassRegion { rect: *r, radius: *radius, material: Material::BACKDROP, alpha: 1.0 };
+        let region = GlassRegion { rect: *r, radius: *radius, material: Material::WINDOW, alpha: 1.0 };
         draw_glass_alpha(frame, tex, &programs.glass, &region, size, scale, w.alpha)?;
     }
     Ok(())
@@ -972,10 +1009,22 @@ fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Prog
 /// Blur rects of `window`'s surfaces, in output px, after the window's own scaling about
 /// `centre` by `k`.
 fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, Physical>, centre: Point<i32, Physical>, k: f64, scale: f64) -> Vec<(Rectangle<f64, Physical>, f64)> {
+    match smithay::wayland::seat::WaylandFocus::wl_surface(window) {
+        Some(root) => surface_blur_rects(&root, render_loc, centre, k, scale),
+        None => Vec::new(),
+    }
+}
+
+/// Blur rects of the surface tree at `root` drawn at `render_loc`, in output px, after scaling
+/// about `centre` by `k`.
+fn surface_blur_rects(
+    root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    render_loc: Point<i32, Physical>,
+    centre: Point<i32, Physical>,
+    k: f64,
+    scale: f64,
+) -> Vec<(Rectangle<f64, Physical>, f64)> {
     use smithay::wayland::compositor::{with_surface_tree_downward, SubsurfaceCachedState, TraversalAction};
-    let Some(root) = smithay::wayland::seat::WaylandFocus::wl_surface(window) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
     let offset = |states: &smithay::wayland::compositor::SurfaceData, at: Point<i32, smithay::utils::Logical>| {
         if states.role == Some("subsurface") {
@@ -985,7 +1034,7 @@ fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, P
         }
     };
     with_surface_tree_downward(
-        &root,
+        root,
         Point::<i32, smithay::utils::Logical>::from((0, 0)),
         |_, states, at| TraversalAction::DoChildren(offset(states, *at)),
         |_, states, at| {
@@ -1025,6 +1074,24 @@ fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, P
         |_, _, _| true,
     );
     out
+}
+
+/// A window's popups: their glass (the scene under them blurred, the window included), then them.
+fn draw_popups(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
+    if let Some(tex) = &w.popup_backdrop {
+        for (r, radius) in &w.popup_blur {
+            let region = GlassRegion { rect: *r, radius: *radius, material: Material::WINDOW, alpha: 1.0 };
+            draw_glass_alpha(frame, tex, &programs.glass, &region, size, scale, w.alpha)?;
+        }
+    }
+    let sc = Scale::from(scale);
+    for e in &w.popups {
+        let geo = e.geometry(sc);
+        if !geo.is_empty() {
+            e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[])?;
+        }
+    }
+    Ok(())
 }
 
 fn draw_window(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
@@ -1207,9 +1274,29 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         }
         // Scale about the frame's centre.
         let centre = frame.loc + frame.size.downscale(2).to_point();
-        let elems: Vec<Elem> = window.render_elements(renderer, render_loc, Scale::from(scale), alpha);
+        // A Wayland window's popups apart from it: they get glass of their own over the window.
+        let mut popup_elems: Vec<Elem> = Vec::new();
+        let mut popup_blur = Vec::new();
+        let elems: Vec<Elem> = match window.toplevel() {
+            Some(t) => {
+                use smithay::backend::renderer::element::{surface::render_elements_from_surface_tree, Kind};
+                let root = t.wl_surface().clone();
+                for (popup, off) in smithay::desktop::PopupManager::popups_for_surface(&root) {
+                    let at = render_loc + (window.geometry().loc + off - popup.geometry().loc).to_physical_precise_round(scale);
+                    let mut pe: Vec<Elem> = render_elements_from_surface_tree(renderer, popup.wl_surface(), at, Scale::from(scale), alpha, Kind::Unspecified);
+                    // popups_for_surface lists parents first: children go on top.
+                    pe.reverse();
+                    popup_elems.extend(pe);
+                    popup_blur.extend(surface_blur_rects(popup.wl_surface(), at, centre, k, scale));
+                }
+                render_elements_from_surface_tree(renderer, &root, render_loc, Scale::from(scale), alpha, Kind::Unspecified)
+            }
+            None => window.render_elements(renderer, render_loc, Scale::from(scale), alpha),
+        };
         let elems: Vec<RescaleRenderElement<WinElem>> =
             elems.into_iter().rev().map(|e| RescaleRenderElement::from_element(WinElem::Surface(e), centre, k)).collect();
+        let popups: Vec<RescaleRenderElement<WinElem>> =
+            popup_elems.into_iter().map(|e| RescaleRenderElement::from_element(WinElem::Surface(e), centre, k)).collect();
         if k != 1.0 {
             let w = (frame.size.w as f64 * k).round() as i32;
             let h = (frame.size.h as f64 * k).round() as i32;
@@ -1228,7 +1315,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let own_shadow = geo.loc.x > 0 || geo.loc.y > 0;
         let is_focused = toplevel.is_some_and(|t| Some(t.wl_surface()) == focused.as_ref()) || x11_focused;
                 let blur = window_blur_rects(&window, render_loc, centre, k, scale);
-        out.push(WindowDraw { elems, frame, decorate: !tiled && !own_shadow, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: !tiled && !own_shadow, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.
     state.closing.borrow_mut().retain(|c| c.progress().is_some());
@@ -1281,7 +1368,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let w = (frame.size.w as f64 * k).round() as i32;
         let h = (frame.size.h as f64 * k).round() as i32;
         frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
-        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None });
     }
     state.animating.set(animating);
     (below, out)

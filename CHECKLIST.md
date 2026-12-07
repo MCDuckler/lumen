@@ -151,3 +151,4 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Pointer looks the same over X11/Qt apps as over the desktop.
 - [ ] An Electron app (VS Code, Vesktop) runs native Wayland; with "native title bar" it gets Lumen's traffic lights.
 - [ ] Control Center › Energy Mode: an app with only a tray icon (or music player without window) is listed under "Running in the Background"; Quit closes it.
+- [ ] GTK app (Nautilus, Calculator) over another window: that window shows through frosted, glass rim along the edge; menus/popovers are glass over the app.

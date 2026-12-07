@@ -313,16 +313,18 @@ pub struct Material {
 }
 
 impl Material {
-    /// Plain blur behind an app window (ext-background-effect): no lens, no light.
-    pub const BACKDROP: Material = Material {
-        bevel: 0.0,
-        refract: 0.0,
-        curve: 1.0,
-        dispersion: 0.0,
+    /// Glass an app window asked for behind itself (GTK backdrop-filter, Lumen's own windows):
+    /// the app draws its own tint, so no tint or shadow here; a shallow lens and a soft rim
+    /// along its edge, like a Tahoe window.
+    pub const WINDOW: Material = Material {
+        bevel: 10.0,
+        refract: 6.0,
+        curve: 2.0,
+        dispersion: 0.06,
         tint: [0.0, 0.0, 0.0, 0.0],
-        rim: 0.0,
-        spec: 0.0,
-        shadow: [0.0, 0.0, 0.0],
+        rim: 0.22,
+        spec: 0.08,
+        shadow: [0.0, 1.0, 0.0],
         line: 0.0,
     };
 
