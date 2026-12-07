@@ -52,7 +52,7 @@ Status legend: [x] done, [~] in progress, [ ] open, (hw) needs a real-hardware r
 - [ ] (hw) second GPU outputs: NVIDIA HDMI via render-on-Intel + copy (MultiRenderer)
 - [~] blur only around glass + skip the blur when nothing under glass changed (done: 2560x1600 median ~2.8 ms, p95 <4 ms on low-power GPU, `LUMEN_PROFILE=1` headless); scene drawn straight into the output, glass areas blitted (2560x1600 median 1.7 ms, p95 2.3 ms headless; `LUMEN_NO_DIRECT=1` = old path; udev path unverified); output damage tracking open
 - [~] hotplug on the primary GPU (udev Changed → rescan; scale by pixel density; eDP first, side by side) — hw-untested
-- [ ] VRR, output config UI (arrangement, scale per output); panel on external outputs done (dock stays on the main display, as macOS)
+- [ ] VRR. Done: Settings › Displays (scale + arrangement per output, `display.NAME = [SCALE] [left|right|above|below]`); panel on external outputs (dock stays on the main display, as macOS)
 - [x] lock screen: ext-session-lock-v1 + `lumen-lock` (PAM, macOS layout), Super+L; verified headless + nested with a debug test password
 - [x] logind: `lumen-sessiond` locks on `loginctl lock-session` and before suspend (delay inhibitor); udev sessions only; signal path untested (would lock the host GNOME)
 - [x] idle lock after 300 s (`--idle-lock`, udev only), idle-inhibit protocol honoured

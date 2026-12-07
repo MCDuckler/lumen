@@ -16,6 +16,7 @@ mod closing;
 mod switcher;
 mod osd;
 mod snap;
+mod displays;
 mod settings;
 
 use std::path::PathBuf;

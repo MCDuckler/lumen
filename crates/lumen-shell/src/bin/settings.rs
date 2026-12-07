@@ -28,6 +28,38 @@ const FROST: [(&str, usize); 4] = [("Subtle", 2), ("Standard", 3), ("Heavy", 4),
 const LOCK: [(&str, u64); 5] = [("1 min", 60), ("5 min", 300), ("15 min", 900), ("1 hour", 3600), ("Never", 0)];
 const RATE: [(&str, i32); 3] = [("Slow", 15), ("Normal", 25), ("Fast", 40)];
 const DELAY: [(&str, i32); 3] = [("Long", 400), ("Normal", 200), ("Short", 150)];
+/// Display scale choices; 0 = the compositor's own choice (by pixel density).
+const SCALE: [(&str, f64); 5] = [("Auto", 0.0), ("100%", 1.0), ("125%", 1.25), ("150%", 1.5), ("200%", 2.0)];
+const SIDE: [(&str, &str); 4] = [("Left", "left"), ("Right", "right"), ("Above", "above"), ("Below", "below")];
+
+/// Connected displays, the built-in one first: /sys/class/drm/cardN-NAME/status (tests:
+/// LUMEN_SETTINGS_DISPLAYS=a,b).
+fn displays() -> Vec<String> {
+    if let Ok(v) = std::env::var("LUMEN_SETTINGS_DISPLAYS") {
+        return v.split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+    }
+    let mut out: Vec<String> = std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| std::fs::read_to_string(e.path().join("status")).is_ok_and(|s| s.trim() == "connected"))
+        .filter_map(|e| e.file_name().to_string_lossy().split_once('-').map(|(_, n)| n.to_string()))
+        .collect();
+    out.sort_by_key(|n| (!n.starts_with("eDP"), n.clone()));
+    out
+}
+
+fn display_label(name: &str) -> String {
+    if name.starts_with("eDP") {
+        "Built-in Display".into()
+    } else if let Some(n) = name.strip_prefix("DP-") {
+        format!("DisplayPort {n}")
+    } else if let Some(n) = name.strip_prefix("HDMI-A-") {
+        format!("HDMI {n}")
+    } else {
+        name.to_string()
+    }
+}
 
 /// What the file holds. Unknown lines are dropped on write.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +72,30 @@ struct Values {
     pointer_speed: f64,
     repeat_rate: i32,
     repeat_delay: i32,
+    /// `display.NAME = [SCALE] [SIDE]`: (name, scale, side).
+    displays: Vec<(String, Option<f64>, Option<String>)>,
+}
+
+impl Values {
+    fn display(&self, name: &str) -> (Option<f64>, Option<String>) {
+        self.displays.iter().find(|d| d.0 == name).map(|d| (d.1, d.2.clone())).unwrap_or_default()
+    }
+
+    fn set_display(&mut self, name: &str, scale: Option<Option<f64>>, side: Option<Option<String>>) {
+        let i = match self.displays.iter().position(|d| d.0 == name) {
+            Some(i) => i,
+            None => {
+                self.displays.push((name.to_string(), None, None));
+                self.displays.len() - 1
+            }
+        };
+        if let Some(s) = scale {
+            self.displays[i].1 = s;
+        }
+        if let Some(s) = side {
+            self.displays[i].2 = s;
+        }
+    }
 }
 
 impl Default for Values {
@@ -53,6 +109,7 @@ impl Default for Values {
             pointer_speed: 0.0,
             repeat_rate: 25,
             repeat_delay: 200,
+            displays: Vec::new(),
         }
     }
 }
@@ -83,6 +140,16 @@ impl Values {
                 "pointer_speed" => v.pointer_speed = val.parse().unwrap_or(0.0),
                 "repeat_rate" => v.repeat_rate = val.parse().unwrap_or(v.repeat_rate),
                 "repeat_delay" => v.repeat_delay = val.parse().unwrap_or(v.repeat_delay),
+                _ if k.starts_with("display.") => {
+                    let mut d = (k["display.".len()..].to_string(), None, None);
+                    for w in val.split([' ', ',']).filter(|w| !w.is_empty()) {
+                        match w.parse::<f64>() {
+                            Ok(n) => d.1 = Some(n),
+                            Err(_) => d.2 = Some(w.to_string()),
+                        }
+                    }
+                    v.displays.push(d);
+                }
                 _ => {}
             }
         }
@@ -98,6 +165,12 @@ impl Values {
             "frost = {}\nlock_after = {}\ntap_to_click = {}\nnatural_scroll = {}\npointer_speed = {:.2}\nrepeat_rate = {}\nrepeat_delay = {}\n",
             self.frost, self.lock_after, self.tap_to_click, self.natural_scroll, self.pointer_speed, self.repeat_rate, self.repeat_delay
         );
+        for (name, scale, side) in &self.displays {
+            let words: Vec<String> = scale.map(|s| s.to_string()).into_iter().chain(side.clone()).collect();
+            if !words.is_empty() {
+                s += &format!("display.{name} = {}\n", words.join(" "));
+            }
+        }
         s
     }
 
@@ -112,7 +185,7 @@ impl Values {
         let owned: Vec<&str> = ours.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.trim())).collect();
         let mut text = ours.clone();
         for l in std::fs::read_to_string(&p).unwrap_or_default().lines() {
-            if l.split_once('=').is_some_and(|(k, _)| !owned.contains(&k.trim())) {
+            if l.split_once('=').is_some_and(|(k, _)| !owned.contains(&k.trim()) && !k.trim().starts_with("display.")) {
                 text += l;
                 text.push('\n');
             }
@@ -187,6 +260,8 @@ fn key(item: Item, part: u64) -> u64 {
         Item::Speed => 402,
         Item::Rate(i) => 500 + i as u64,
         Item::Delay(i) => 600 + i as u64,
+        Item::Scale(d, i) => 700 + d as u64 * 10 + i as u64,
+        Item::Side(d, i) => 800 + d as u64 * 10 + i as u64,
     };
     base * 10 + part
 }
@@ -201,6 +276,9 @@ enum Item {
     Speed,
     Rate(usize),
     Delay(usize),
+    /// (display, choice)
+    Scale(usize, usize),
+    Side(usize, usize),
 }
 
 /// A row: its title, and what sits on its right.
@@ -214,6 +292,7 @@ struct Settings {
     font: Font,
     bold: Font,
     v: Values,
+    outs: Vec<String>,
     walls: Vec<(String, Option<Pixmap>)>,
     hover: Option<Item>,
     /// The control the left button went down on.
@@ -228,7 +307,7 @@ impl Settings {
         self.hits.iter().find(|&&(_, hx, hy, hw, hh)| x >= hx && x < hx + hw && y >= hy && y < hy + hh).map(|h| h.0)
     }
 
-    fn sections(&self) -> Vec<(&'static str, Vec<(&'static str, Control)>)> {
+    fn sections(&self) -> Vec<(&'static str, Vec<(String, Control)>)> {
         let v = &self.v;
         let seg = |opts: &[(&str, i64)], cur: i64, mk: fn(usize) -> Item| {
             Control::Segments(opts.iter().enumerate().map(|(i, (l, x))| (mk(i), l.to_string(), *x == cur)).collect())
@@ -237,25 +316,40 @@ impl Settings {
         let lock: Vec<_> = LOCK.iter().map(|(l, x)| (*l, *x as i64)).collect();
         let rate: Vec<_> = RATE.iter().map(|(l, x)| (*l, *x as i64)).collect();
         let delay: Vec<_> = DELAY.iter().map(|(l, x)| (*l, *x as i64)).collect();
-        vec![
-            ("Appearance", vec![("Glass frost", seg(&frost, v.frost as i64, Item::Frost))]),
-            ("Lock Screen", vec![("Lock when idle for", seg(&lock, v.lock_after as i64, Item::Lock))]),
+        let mut screens = Vec::new();
+        for (d, name) in self.outs.iter().enumerate() {
+            let (scale, side) = v.display(name);
+            let cur = SCALE.iter().position(|s| Some(s.1) == scale).unwrap_or(0);
+            screens.push((format!("{} scale", display_label(name)), Control::Segments(SCALE.iter().enumerate().map(|(i, s)| (Item::Scale(d, i), s.0.to_string(), i == cur)).collect())));
+            if d > 0 {
+                let cur = SIDE.iter().position(|s| Some(s.1) == side.as_deref()).unwrap_or(1);
+                screens.push(("    Arrangement".into(), Control::Segments(SIDE.iter().enumerate().map(|(i, s)| (Item::Side(d, i), s.0.to_string(), i == cur)).collect())));
+            }
+        }
+        let l = |rows: Vec<(&str, Control)>| rows.into_iter().map(|(a, b)| (a.to_string(), b)).collect::<Vec<_>>();
+        let mut out = vec![
+            ("Appearance", vec![("Glass frost".to_string(), seg(&frost, v.frost as i64, Item::Frost))]),
+            ("Lock Screen", vec![("Lock when idle for".to_string(), seg(&lock, v.lock_after as i64, Item::Lock))]),
             (
                 "Trackpad & Mouse",
-                vec![
+                l(vec![
                     ("Tap to click", Control::Switch(Item::Tap, v.tap_to_click)),
                     ("Natural scrolling", Control::Switch(Item::Natural, v.natural_scroll)),
                     ("Pointer speed", Control::Slider(Item::Speed, ((v.pointer_speed + 1.0) / 2.0) as f32)),
-                ],
+                ]),
             ),
             (
                 "Keyboard",
-                vec![
+                l(vec![
                     ("Key repeat rate", seg(&rate, v.repeat_rate as i64, Item::Rate)),
                     ("Delay until repeat", seg(&delay, v.repeat_delay as i64, Item::Delay)),
-                ],
+                ]),
             ),
-        ]
+        ];
+        if !screens.is_empty() {
+            out.insert(1, ("Displays", screens));
+        }
+        out
     }
 
     fn height(&self) -> f32 {
@@ -283,6 +377,16 @@ impl Settings {
             }
             Item::Rate(i) => v.repeat_rate = RATE[i].1,
             Item::Delay(i) => v.repeat_delay = DELAY[i].1,
+            Item::Scale(d, i) => {
+                if let Some(name) = self.outs.get(d) {
+                    v.set_display(name, Some((i > 0).then_some(SCALE[i].1)), None);
+                }
+            }
+            Item::Side(d, i) => {
+                if let Some(name) = self.outs.get(d) {
+                    v.set_display(name, None, Some((i != 1).then(|| SIDE[i].1.to_string())));
+                }
+            }
         }
         if save {
             v.save();
@@ -341,7 +445,7 @@ impl Widget for Settings {
                 if r > 0 {
                     c.rounded_rect(PAD + 14.0, ry, W - 2.0 * PAD - 28.0, 1.0, 0.0, [1.0, 1.0, 1.0, 0.08]);
                 }
-                c.text(&self.font, label, PAD + 14.0, ry + ROW / 2.0 + 4.5, 13.0, WHITE);
+                c.text(&self.font, &label, PAD + 14.0, ry + ROW / 2.0 + 4.5, 13.0, WHITE);
                 let right = W - PAD - 10.0;
                 match ctl {
                     Control::Switch(item, on) => {
@@ -487,7 +591,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         jobs.into_iter().filter_map(|j| j.join().ok()).filter(|w| w.1.is_some()).collect()
     });
     walls.truncate(THUMB_N);
-    layer::run(Settings { font, bold, v, walls, hover: None, pressed: None, springs: Springs::default(), hits: Vec::new() })
+    layer::run(Settings { font, bold, v, outs: displays(), walls, hover: None, pressed: None, springs: Springs::default(), hits: Vec::new() })
 }
 
 #[cfg(test)]
@@ -496,7 +600,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let v = Values { wallpaper: Some("/x y.png".into()), frost: 4, lock_after: 0, tap_to_click: false, natural_scroll: true, pointer_speed: -0.5, repeat_rate: 40, repeat_delay: 150 };
+        let v = Values { wallpaper: Some("/x y.png".into()), frost: 4, lock_after: 0, tap_to_click: false, natural_scroll: true, pointer_speed: -0.5, repeat_rate: 40, repeat_delay: 150, displays: vec![("DP-2".into(), Some(1.5), Some("left".into()))] };
         assert_eq!(Values::parse(&v.text()), v);
     }
 }

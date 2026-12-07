@@ -69,6 +69,7 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
     });
     let mut second: Option<(Output, GlesRenderbuffer, smithay::reexports::wayland_server::backend::GlobalId, Pipeline)> = None;
     let mut out2_state = 0u8;
+    let mut arranged: Option<Vec<crate::displays::Display>> = None;
 
     event_loop
         .handle()
@@ -120,6 +121,13 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     if let Ok(t2) = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into()) {
                         second = Some((o, t2, g, Pipeline::default()));
                     }
+                    arranged = None;
+                }
+                if let Some((o, ..)) = second.as_ref() {
+                    if arranged.as_ref() != Some(&state.settings.current.displays) {
+                        crate::displays::arrange(state, &[(output.clone(), opts.scale), (o.clone(), opts.scale)]);
+                        arranged = Some(state.settings.current.displays.clone());
+                    }
                 }
                 if let Some((o, t2, _, pipe2)) = second.as_mut() {
                     {
@@ -143,6 +151,7 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                         state.space.unmap_output(&o);
                         data.display_handle.remove_global::<Lumen>(g);
                         tracing::info!("test: unplugged HEADLESS-2");
+                        crate::displays::arrange(state, &[(output.clone(), opts.scale)]);
                     }
                 }
             }

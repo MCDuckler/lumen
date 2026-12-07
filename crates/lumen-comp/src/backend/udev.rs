@@ -50,6 +50,8 @@ struct Head {
     pipeline: Pipeline,
     /// A frame is queued and its vblank has not come yet.
     pending: bool,
+    /// Its scale when settings.conf says nothing.
+    auto_scale: f64,
 }
 
 struct Udev {
@@ -65,6 +67,8 @@ struct Udev {
     stats: Option<(std::time::Instant, u32, f64)>,
     /// The white point the gamma ramps are set to (None: not set since the session started).
     gamma_kelvin: Option<u32>,
+    /// The `display.*` settings the arrangement was last made from.
+    arranged: Option<Vec<crate::displays::Display>>,
     allocator: GbmAllocator<DrmDeviceFd>,
     render_formats: smithay::backend::allocator::format::FormatSet,
     /// The scale given on the command line (the built-in panel's).
@@ -200,24 +204,9 @@ impl Udev {
     /// move onto the first.
     fn layout(&mut self, state: &mut Lumen) {
         self.heads.sort_by_key(|h| !h.output.name().starts_with("eDP"));
-        let mut x = 0;
-        for h in &self.heads {
-            let (Some(mode), scale) = (h.output.current_mode(), h.output.current_scale().fractional_scale()) else { continue };
-            h.output.change_current_state(None, None, None, Some((x, 0).into()));
-            state.space.map_output(&h.output, (x, 0));
-            x += (mode.size.w as f64 / scale).round() as i32;
-        }
-        let Some(first) = self.heads.first().and_then(|h| state.space.output_geometry(&h.output)) else { return };
-        let outputs: Vec<_> = self.heads.iter().filter_map(|h| state.space.output_geometry(&h.output)).collect();
-        let lost: Vec<_> = state
-            .space
-            .elements()
-            .filter(|w| state.space.element_location(w).is_some_and(|loc| !outputs.iter().any(|o| o.contains(loc + smithay::utils::Point::from((40, 20))))))
-            .cloned()
-            .collect();
-        for w in lost {
-            state.space.map_element(w, first.loc + smithay::utils::Point::from((60, 60)), false);
-        }
+        let outputs: Vec<_> = self.heads.iter().map(|h| (h.output.clone(), h.auto_scale)).collect();
+        crate::displays::arrange(state, &outputs);
+        self.arranged = Some(state.settings.current.displays.clone());
     }
 
     /// A head for one connected display: preferred mode, a free CRTC, a swapchain.
@@ -269,7 +258,7 @@ impl Udev {
         output.change_current_state(Some(out_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
         output.set_preferred(out_mode);
         tracing::info!("{name}: {w}x{h}@{}Hz, scale {scale}", mode.vrefresh());
-        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false });
+        self.heads.push(Head { crtc, conn, global, output, surface, pipeline: Pipeline::default(), pending: false, auto_scale: scale });
         true
     }
 
@@ -302,6 +291,9 @@ impl Udev {
 
     fn render_all(&mut self, state: &mut Lumen) {
         self.apply_gamma(state);
+        if self.arranged.as_ref() != Some(&state.settings.current.displays) {
+            self.layout(state);
+        }
         // A head still waiting for its last flip draws at that vblank: keep the request.
         if self.heads.iter().any(|h| h.pending) {
             return;
@@ -421,7 +413,7 @@ pub fn init(
     libinput.udev_assign_seat(&seat).map_err(|_| "libinput: could not assign seat")?;
     let input_backend = LibinputInputBackend::new(libinput.clone());
 
-    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, gamma_kelvin: None, allocator, render_formats, scale, display_handle: display_handle.clone(), stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
+    let udev = Rc::new(RefCell::new(Udev { session, drm, renderer, heads, libinput, active: true, blanked: false, gamma_kelvin: None, arranged: None, allocator, render_formats, scale, display_handle: display_handle.clone(), stats: std::env::var_os("LUMEN_PROFILE").map(|_| (std::time::Instant::now(), 0, 0.0)) }));
     udev.borrow_mut().rescan(state);
     if udev.borrow().heads.is_empty() {
         return Err("no connected output on the primary GPU".into());

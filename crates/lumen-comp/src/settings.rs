@@ -24,6 +24,8 @@ pub struct Settings {
     pub night_auto: bool,
     /// Its colour temperature in kelvin, 2700 (very warm) .. 6500 (neutral).
     pub night_temp: u32,
+    /// `display.NAME = [SCALE] [left|right|above|below]` lines.
+    pub displays: Vec<crate::displays::Display>,
 }
 
 impl Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             night_shift: false,
             night_auto: false,
             night_temp: 4000,
+            displays: Vec::new(),
         }
     }
 }
@@ -94,6 +97,7 @@ pub fn parse(text: &str) -> Settings {
                 s.night_auto = v == "auto";
             }
             "night_temp" => s.night_temp = v.parse::<u32>().unwrap_or(4000).clamp(2700, 6500),
+            _ if k.starts_with("display.") => s.displays.push(crate::displays::parse(&k["display.".len()..], v)),
             _ => {}
         }
     }
