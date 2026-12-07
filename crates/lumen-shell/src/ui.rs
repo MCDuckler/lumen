@@ -513,3 +513,60 @@ pub fn resized(img: &Pixmap, px: u32) -> Option<Pixmap> {
     out.draw_pixmap(0, 0, img.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, 0.0, 0.0), None);
     Some(out)
 }
+
+impl Canvas {
+    /// `put`, each byte scaled by `k` (a faded copy in one pass).
+    pub fn put_scaled(&mut self, x0: i32, y0: i32, img: &Pixmap, k: f32) {
+        let pw = self.pixmap.width() as usize;
+        let row = img.width() as usize * 4;
+        if x0 < 0 || y0 < 0 || x0 as usize + img.width() as usize > pw || y0 as usize + img.height() as usize > self.pixmap.height() as usize {
+            return;
+        }
+        let m = (k.clamp(0.0, 1.0) * 256.0) as u16;
+        let src = img.data();
+        let dst = self.pixmap.data_mut();
+        for r in 0..img.height() as usize {
+            let di = ((y0 as usize + r) * pw + x0 as usize) * 4;
+            for (d, s) in dst[di..di + row].iter_mut().zip(&src[r * row..(r + 1) * row]) {
+                *d = ((*s as u16 * m) >> 8) as u8;
+            }
+        }
+    }
+
+    /// Blends the (sw, sh) rect of `src` at (sx, sy) over this canvas at (dx, dy), at `opacity`
+    /// (premultiplied source-over; both in device pixels, clipped to both).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_from(&mut self, src: &Pixmap, sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32, opacity: f32) {
+        let o = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
+        if o == 0 {
+            return;
+        }
+        let (spw, sph) = (src.width() as i32, src.height() as i32);
+        let (dpw, dph) = (self.pixmap.width() as i32, self.pixmap.height() as i32);
+        let w = w.min(spw - sx).min(dpw - dx);
+        let h = h.min(sph - sy).min(dph - dy);
+        if w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 {
+            return;
+        }
+        let sd = src.data();
+        let dd = self.pixmap.data_mut();
+        for r in 0..h {
+            let si = (((sy + r) * spw + sx) * 4) as usize;
+            let di = (((dy + r) * dpw + dx) * 4) as usize;
+            let (s, d) = (&sd[si..si + w as usize * 4], &mut dd[di..di + w as usize * 4]);
+            for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+                if sp[3] == 0 {
+                    continue;
+                }
+                // x/255 as (x + 128) * 257 >> 16: no divisions in the inner loop.
+                let sa = (sp[3] as u32 * o) >> 8;
+                let inv = 255 - sa;
+                for c in 0..4 {
+                    let sv = (sp[c] as u32 * o) >> 8;
+                    let t = dp[c] as u32 * inv + 128;
+                    dp[c] = (sv + ((t + (t >> 8)) >> 8)).min(255) as u8;
+                }
+            }
+        }
+    }
+}

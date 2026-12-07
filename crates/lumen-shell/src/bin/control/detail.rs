@@ -340,6 +340,9 @@ impl Control {
 
     /// Draws the open detail over the grid at `m` (0 = still the tile, 1 = the whole panel).
     pub fn draw_detail(&mut self, c: &mut Canvas, m: f32, h: f32) {
+        // Within a hair of open counts as open: the spring's last wobbles would otherwise make
+        // every cached row and the background stale each frame.
+        let m = if (m - 1.0).abs() < 0.01 { 1.0 } else { m };
         let Some(d) = self.detail.as_ref() else { return };
         let t0 = std::time::Instant::now();
         let lists = self.reader.lists.lock().unwrap().clone();
@@ -368,32 +371,48 @@ impl Control {
             (qf(m), qf(x), qf(y), qf(w), qf(hh), module as u8, on, qf(self.springs.peek(9_001)), self.grid_hash).hash(&mut hs);
             hs.finish()
         };
-        match self.detail_bg.as_ref().filter(|b| b.0 == bg_key) {
-            Some(b) => {
-                let pm = b.1.clone();
-                c.put(0, 0, &pm);
+        let morphing = m != 1.0;
+        let draw_header = |this: &mut Self, c: &mut Canvas| {
+            // Header: back chevron, the module's glyph and name, its switch.
+            c.polyline(&[(hx + 6.0, hy + 4.0), (hx, hy + 11.0), (hx + 6.0, hy + 18.0)], 2.2, white(0.8));
+            c.circle(gx, hy + 11.0, 16.0, if on { [0.04, 0.52, 1.0, a] } else { [1.0, 1.0, 1.0, 0.18 * a] });
+            module.glyph().draw(c, gx, hy + 11.0, white(1.0));
+            c.text(&this.bold, module.title(), gx + 26.0, hy + 17.0, 17.0, white(0.96));
+            if this.header_switch(module).is_some() {
+                let k = this.springs.peek(9_001);
+                c.liquid_switch(x + w - 14.0 - 40.0, hy, k, 0.0);
             }
-            None => {
-                // The grid steps back; the module's platter grows over it.
-                c.fade(1.0 - 0.97 * m.clamp(0.0, 1.0));
-                c.rounded_rect(x, y, w, hh, 20.0 + 4.0 * m, [0.16, 0.16, 0.19, 0.55 * m.clamp(0.0, 1.0)]);
-                c.liquid_button(x, y, w, hh, 20.0 + 4.0 * m, 0.0, 0.0);
-                if a > 0.01 {
-                    // Header: back chevron, the module's glyph and name, its switch.
-                    c.polyline(&[(hx + 6.0, hy + 4.0), (hx, hy + 11.0), (hx + 6.0, hy + 18.0)], 2.2, white(0.8));
-                    c.circle(gx, hy + 11.0, 16.0, if on { [0.04, 0.52, 1.0, a] } else { [1.0, 1.0, 1.0, 0.18 * a] });
-                    module.glyph().draw(c, gx, hy + 11.0, white(1.0));
-                    c.text(&self.bold, module.title(), gx + 26.0, hy + 17.0, 17.0, white(0.96));
-                    if self.header_switch(module).is_some() {
-                        let k = self.springs.peek(9_001);
-                        c.liquid_switch(x + w - 14.0 - 40.0, hy, k, 0.0);
-                    }
-                    c.rounded_rect(x + 14.0, y + HEADER - 4.0, w - 28.0, 1.0, 0.5, white(0.12));
+            c.rounded_rect(x + 14.0, y + HEADER - 4.0, w - 28.0, 1.0, 0.5, white(0.12));
+        };
+        if self.content_pass {
+            // Off-screen: the content alone, on nothing.
+            draw_header(self, c);
+        } else {
+            match self.detail_bg.as_ref().filter(|b| b.0 == bg_key) {
+                Some(b) => {
+                    let pm = b.1.clone();
+                    c.put(0, 0, &pm);
                 }
-                // Kept only when it will be used again: a settled morph.
-                if (m - 1.0).abs() < 0.002 {
-                    if let Some((_, _, pm)) = c.grab(0, 0, c.pixmap.width() as i32, c.pixmap.height() as i32) {
-                        self.detail_bg = Some((bg_key, pm));
+                None => {
+                    // The grid steps back (faded as its tiles were copied in); the module's
+                    // platter grows over it.
+                    // The dark platter and liquid_button's white face are both flat colours: one
+                    // fill of the two composited, then the rim.
+                    let a1 = 0.55 * m.clamp(0.0, 1.0);
+                    let a2 = 0.10;
+                    let out_a = a2 + a1 * (1.0 - a2);
+                    let mixc = |c1: f32, c2: f32| if out_a > 0.0 { (c2 * a2 + c1 * a1 * (1.0 - a2)) / out_a } else { 0.0 };
+                    let r = 20.0 + 4.0 * m;
+                    c.rounded_rect(x, y, w, hh, r, [mixc(0.16, 1.0), mixc(0.16, 1.0), mixc(0.19, 1.0), out_a]);
+                    c.glass_rim(x, y, w, hh, r, 0.5);
+                    if a > 0.01 && !morphing {
+                        draw_header(self, c);
+                    }
+                    // Kept only when it will be used again: a settled morph.
+                    if !morphing {
+                        if let Some((_, _, pm)) = c.grab(0, 0, c.pixmap.width() as i32, c.pixmap.height() as i32) {
+                            self.detail_bg = Some((bg_key, pm));
+                        }
                     }
                 }
             }
@@ -402,6 +421,40 @@ impl Control {
         if a <= 0.01 {
             return;
         }
+        // Mid-morph: the content as drawn once at its final size (off-screen), faded in and
+        // cut to the growing platter. Redrawing every row each frame of the morph cost ~10 ms.
+        if morphing && !self.content_pass {
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                let d = self.detail.as_ref().unwrap();
+                (format!("{rows:?}"), module as u8, on, qf(self.springs.peek(9_001)), d.hover, d.pressed, self.chip_hover, format!("{:?}", d.join), qf(d.scroll)).hash(&mut hs);
+                d.busy.as_ref().map(|b| b.1.elapsed().as_millis()).hash(&mut hs);
+                hs.finish()
+            };
+            if self.detail_content.as_ref().is_none_or(|k| k.0 != key) {
+                let (pw, ph) = (c.pixmap.width(), c.pixmap.height());
+                let s = c.scale as u32;
+                let mut off = Canvas::new(pw / s, ph / s, s);
+                if std::env::var_os("LUMEN_CC_PARTS").is_some() {
+                    eprintln!("cc parts: content rebuilt");
+                }
+                self.content_pass = true;
+                self.draw_detail(&mut off, 1.0, h);
+                self.content_pass = false;
+                self.detail_content = Some((key, off.pixmap));
+            }
+            if let Some((_, pm)) = self.detail_content.as_ref() {
+                let sc = c.scale;
+                c.blend_from(pm, (tx * sc) as i32, (ty * sc) as i32, (x * sc) as i32, (y * sc) as i32, (w * sc) as i32, (hh * sc) as i32, a);
+            }
+            if let Some(d) = self.detail.as_mut() {
+                d.tops = vec![-1.0e6; rows.len()];
+                d.rows = rows;
+            }
+            return;
+        }
+        let cached_rows = !self.content_pass;
         // Rows.
         let mut tops = Vec::with_capacity(rows.len());
         let top_limit = y + HEADER - 2.0;
@@ -449,7 +502,7 @@ impl Control {
             };
             let s = c.scale;
             let (gx0, gy0, gw, gh) = (((rx - 4.0) * s).floor() as i32, (ry * s).floor() as i32, ((rw + 8.0) * s).ceil() as i32, (rh * s).ceil() as i32);
-            if let Some((k, tx, ty, pm)) = self.row_tiles.get(&i) {
+            if let Some((k, tx, ty, pm)) = self.row_tiles.get(&i).filter(|_| cached_rows) {
                 if *k == row_key {
                     let (tx, ty, pm) = (*tx, *ty, pm.clone());
                     c.put(tx, ty, &pm);
@@ -575,12 +628,17 @@ impl Control {
                     c.text(&self.bold, "Join", bx + (60.0 - jw) / 2.0, ry + rh / 2.0 + 4.5, 12.5, white(1.0));
                 }
             }
-            if let Some((tx, ty, pm)) = c.grab(gx0, gy0, gw, gh) {
-                self.row_tiles.insert(i, (row_key, tx, ty, pm));
+            if cached_rows {
+                if let Some((tx, ty, pm)) = c.grab(gx0, gy0, gw, gh) {
+                    self.row_tiles.insert(i, (row_key, tx, ty, pm));
+                }
             }
             ry += rh;
         }
         let _ = (t_rows, t_bg);
+        if self.content_pass {
+            return;
+        }
         if let Some(d) = self.detail.as_mut() {
             d.rows = rows;
             d.tops = tops;

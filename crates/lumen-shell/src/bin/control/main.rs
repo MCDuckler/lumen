@@ -564,6 +564,10 @@ struct Control {
     /// The detail panel's settled background, and its rows' pixels (as `tiles`).
     detail_bg: Option<(u64, resvg::tiny_skia::Pixmap)>,
     row_tiles: std::collections::HashMap<usize, (u64, i32, i32, resvg::tiny_skia::Pixmap)>,
+    /// The detail's header and rows at full size on nothing, for the morph.
+    detail_content: Option<(u64, resvg::tiny_skia::Pixmap)>,
+    /// Drawing that content now (no background, no row cache).
+    content_pass: bool,
     /// Lists for the detail panels, read on a thread.
     reader: data::Reader,
     lists_seen: u64,
@@ -872,6 +876,18 @@ impl Widget for Control {
     }
 
     fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, _w: u32, h: u32) {
+        // Tests: LUMEN_CC_MORPH_LOOP opens and closes the Wi-Fi panel over and over.
+        if std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() && !self.springs.moving() {
+            match &self.detail {
+                Some(d) if !d.closing => self.close_detail(),
+                None => {
+                    if let Some(&(_, x, y, w, h)) = layout().iter().find(|l| l.0 == Part::Wifi) {
+                        self.open_detail(Module::Wifi, (x, y, w, h));
+                    }
+                }
+                _ => {}
+            }
+        }
         // Tests: LUMEN_CC_WIGGLE drags the brightness slider back and forth (frame-rate tests).
         if std::env::var_os("LUMEN_CC_WIGGLE").is_some() {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32() % 1000.0;
@@ -919,6 +935,8 @@ impl Widget for Control {
         }
         let mut damage = Vec::new();
         let mut grid_hash = 0u64;
+        // Under a detail panel the grid steps back: faded as its tiles are copied in.
+        let grid_fade = if self.detail.is_some() { 1.0 - 0.97 * self.springs.peek(S_MORPH).clamp(0.0, 1.0) } else { 1.0 };
         let q = |v: f32| (v * 1024.0).round() as i32;
         for (part, x, y, w, ph) in lay {
             if prof {
@@ -948,7 +966,11 @@ impl Widget for Control {
             let (rx, ry, rw, rh) = (((x - m) * s).floor() as i32, ((y - m) * s).floor() as i32, ((w + 2.0 * m) * s).ceil() as i32, ((ph + 2.0 * m) * s).ceil() as i32);
             if let Some((k, tx, ty, pm)) = self.tiles.get(&part) {
                 if *k == key {
-                    c.put(*tx, *ty, pm);
+                    if grid_fade < 1.0 {
+                        c.put_scaled(*tx, *ty, pm, grid_fade);
+                    } else {
+                        c.put(*tx, *ty, pm);
+                    }
                     continue;
                 }
             }
@@ -1061,6 +1083,9 @@ impl Widget for Control {
                 }
             }
             if let Some((tx, ty, pm)) = c.grab(rx, ry, rw, rh) {
+                if grid_fade < 1.0 {
+                    c.put_scaled(tx, ty, &pm, grid_fade);
+                }
                 self.tiles.insert(part, (key, tx, ty, pm));
             }
         }
@@ -1196,7 +1221,7 @@ impl Widget for Control {
     }
 
     fn animating(&self) -> bool {
-        self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
+        std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
     }
 
     fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
@@ -1477,6 +1502,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grid_hash: 0,
         detail_bg: None,
         row_tiles: std::collections::HashMap::new(),
+        detail_content: None,
+        content_pass: false,
         reader,
         lists_seen: 0,
         detail: None,
