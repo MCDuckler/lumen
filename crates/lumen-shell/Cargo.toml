@@ -6,6 +6,10 @@ license = "MIT"
 description = "Lumen's menu bar and dock"
 
 [[bin]]
+name = "lumen-portal"
+path = "src/bin/portal.rs"
+
+[[bin]]
 name = "lumen-panel"
 path = "src/bin/panel.rs"
 

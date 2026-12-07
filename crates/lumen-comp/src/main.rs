@@ -43,7 +43,7 @@ usage: lumen-comp [options]
   --no-xwayland              do not start Xwayland (X11 apps)
   --wallpaper PATH|gnome|test  wallpaper image (default: GNOME's; headless: the test pattern)
   --demo                     built-in glass menu bar and dock where no client provides one
-  --shell                    start lumen-panel, lumen-dock and lumen-notifyd (same directory);
+  --shell                    start lumen-panel, lumen-dock, lumen-notifyd and lumen-portal (same directory);
                              with --backend udev also lumen-sessiond (logind lock + lock before suspend)
   --blur N                   blur passes (default 3)
   --idle-lock SECS           lock after SECS without input (udev only; default 300, 0 = never)
@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--demo" => config.demo = true,
             "--shell" => {
                 let dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                for bin in ["lumen-panel", "lumen-dock", "lumen-notifyd"] {
+                for bin in ["lumen-panel", "lumen-dock", "lumen-notifyd", "lumen-portal"] {
                     keep_alive.push(dir.join(bin).to_string_lossy().into_owned());
                 }
             }

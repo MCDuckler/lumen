@@ -39,4 +39,4 @@ portal backend and session environment).
   menus into the menu bar. Research which apps export on Wayland before building.
 
 ## Progress
-- [x] T1 (org_kde_kwin_blur, verified with alacritty -o window.blur=true)  - [ ] T2  - [ ] T3  - [ ] T4  - [ ] T5
+- [x] T1 (org_kde_kwin_blur, verified with alacritty -o window.blur=true)  - [x] T2 (lumen-portal: button-layout + accent; tty-run uses XDG_DESKTOP_PORTAL_DIR, session via install.sh)  - [ ] T3  - [ ] T4  - [ ] T5
