@@ -121,3 +121,9 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] An external monitor gets its own menu bar within a second; Control Center / calendar opened from it appear on that monitor; unplugging removes it (log: `menu bar on … stopped`).
 - [ ] Lumen still starts on the built-in panel (output setup moved into `rescan`).
 - [ ] USB-C/DisplayPort monitor (Intel ports DP-1..4): plug in → it lights up to the right of the panel, windows can move there; unplug → its windows come back. (HDMI is on the NVIDIA GPU: not yet.)
+
+## Dock animations + faster drawing (2026-12-07)
+- [ ] Moving along the dock magnifies icons smoothly (Settings › Dock › Magnification turns it off).
+- [ ] Opening an app that isn't kept in the dock grows its icon in; quitting it shrinks it away (separator fades with it).
+- [ ] Running dots fade in/out; the name label swells in above the hovered icon and fades.
+- [ ] Control Center sliders and the detail morph feel smooth (draws ~6 ms now, was 18–34 ms).

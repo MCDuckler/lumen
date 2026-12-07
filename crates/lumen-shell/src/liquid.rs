@@ -71,6 +71,16 @@ impl Springs {
         s.x
     }
 
+    /// A spring with this id exists.
+    pub fn has(&self, id: u64) -> bool {
+        self.map.contains_key(&id)
+    }
+
+    /// The current value without touching the target (0 if unknown).
+    pub fn peek(&self, id: u64) -> f32 {
+        self.map.get(&id).map(|s| s.x).unwrap_or(0.0)
+    }
+
     /// Set at once, no motion.
     pub fn snap(&mut self, id: u64, value: f32) {
         self.map.insert(id, Spring::new(value));

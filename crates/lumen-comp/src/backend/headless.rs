@@ -177,6 +177,18 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
+                // `--shot SECS:pointer:X,Y` moves the pointer there.
+                if let Some(v) = p.strip_prefix("pointer:") {
+                    let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if n.len() == 2 {
+                        let pointer = state.seat.get_pointer().unwrap();
+                        let under = state.surface_under((n[0], n[1]).into());
+                        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+                        pointer.motion(state, under, &smithay::input::pointer::MotionEvent { location: (n[0], n[1]).into(), serial, time: (t * 1000.0) as u32 });
+                        pointer.frame(state);
+                    }
+                    continue;
+                }
                 if p == "overview" {
                     state.toggle_overview();
                     continue;
