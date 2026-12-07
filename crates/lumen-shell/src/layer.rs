@@ -418,8 +418,10 @@ impl<W: Widget> App<W> {
             return;
         }
         let s = self.scale.max(1) as u32;
+        let t0 = std::time::Instant::now();
         let mut canvas = Canvas::new(w, h, s);
         self.widget.draw(&mut canvas, &self.model, w, h);
+        let t1 = t0.elapsed();
         let (bw, bh) = ((w * s) as i32, (h * s) as i32);
         let stride = bw * 4;
         let (buffer, bytes) = match self.pool.create_buffer(bw, bh, stride, wl_shm::Format::Argb8888) {
@@ -430,6 +432,9 @@ impl<W: Widget> App<W> {
             }
         };
         canvas.write_argb(bytes);
+        if std::env::var_os("LUMEN_DRAW_PROFILE").is_some() {
+            eprintln!("draw {}: widget {:.2} ms, total {:.2} ms ({}x{} @{s})", self.widget.spec().namespace, t1.as_secs_f64() * 1000.0, t0.elapsed().as_secs_f64() * 1000.0, w, h);
+        }
         let surface = self.layer.wl_surface();
         if let Some(glass) = &self.glass {
             glass.clear();

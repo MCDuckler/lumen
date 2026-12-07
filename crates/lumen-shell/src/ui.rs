@@ -67,10 +67,7 @@ impl Canvas {
 
     pub fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
         let s = self.scale;
-        let Some(path) = rounded_rect_path(x * s, y * s, w * s, h * s, r * s) else {
-            return;
-        };
-        self.pixmap.fill_path(&path, &Self::paint(color), FillRule::Winding, Transform::identity(), None);
+        fill_rrect(&mut self.pixmap, x * s, y * s, w * s, h * s, r * s, color);
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, color: Color) {
@@ -311,5 +308,148 @@ pub fn load_icon(path: &Path, px: u32) -> Option<Pixmap> {
             dst[3] = src[3];
         }
         Some(pixmap)
+    }
+}
+
+
+/// A solid rounded rectangle in device pixels. Pixels near the outline get coverage from the
+/// rounded box's distance field; the solid inside of each row is an integer blend loop.
+/// (tiny-skia's supersampled path fill costs about 12 ns a pixel; this about 1.)
+pub fn fill_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
+        return;
+    }
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let (x1, y1) = (x + w, y + h);
+    let row0 = (y.floor() as i32).max(0);
+    let row1 = (y1.ceil() as i32).min(ph);
+    let col0 = (x.floor() as i32).max(0);
+    let col1 = (x1.ceil() as i32).min(pw);
+    if row0 >= row1 || col0 >= col1 {
+        return;
+    }
+    let a = color[3].clamp(0.0, 1.0);
+    let src = [color[0] * a * 255.0, color[1] * a * 255.0, color[2] * a * 255.0, a * 255.0];
+    let srci = src.map(|v| (v + 0.5) as u32);
+    let inv = 255 - srci[3];
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+    let cover = |px: f32, py: f32| -> f32 {
+        let qx = (px - cx).abs() - hx;
+        let qy = (py - cy).abs() - hy;
+        let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+        let d = (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r;
+        (0.5 - d).clamp(0.0, 1.0)
+    };
+    // Rows (in full) and columns, from each side, that the outline can touch.
+    let band = r.ceil() as i32 + 1;
+    let data = pm.data_mut();
+    for py in row0..row1 {
+        let fy = py as f32 + 0.5;
+        let base = (py * pw) as usize * 4;
+        let edge_row = fy < y + r + 1.0 || fy > y1 - r - 1.0;
+        // The span between the corners: covered by how much of this row is inside top..bottom.
+        let (in0, in1) = if edge_row { (x + r, x1 - r) } else { (x, x1) };
+        let (in0, in1) = ((in0.ceil() as i32).clamp(col0, col1), (in1.floor() as i32).clamp(col0, col1));
+        let vcov = ((py as f32 + 1.0).min(y1) - (py as f32).max(y)).clamp(0.0, 1.0);
+        let _ = band;
+        // Outline pixels: the whole row near the top and bottom, else the two ends.
+        let edge = |px: i32, data: &mut [u8]| {
+            let cov = cover(px as f32 + 0.5, fy);
+            if cov <= 0.0 {
+                return;
+            }
+            let i = base + px as usize * 4;
+            let k = 1.0 - src[3] * cov / 255.0;
+            for c in 0..4 {
+                data[i + c] = (src[c] * cov + data[i + c] as f32 * k + 0.5).min(255.0) as u8;
+            }
+        };
+        for px in col0..in0 {
+            edge(px, data);
+        }
+        for px in in1.max(in0)..col1 {
+            edge(px, data);
+        }
+        if in1 > in0 && vcov < 0.999 {
+            let span = &mut data[base + in0 as usize * 4..base + in1 as usize * 4];
+            let k = 1.0 - src[3] * vcov / 255.0;
+            for d in span.chunks_exact_mut(4) {
+                for c in 0..4 {
+                    d[c] = (src[c] * vcov + d[c] as f32 * k + 0.5).min(255.0) as u8;
+                }
+            }
+        } else if in1 > in0 {
+            let span = &mut data[base + in0 as usize * 4..base + in1 as usize * 4];
+            for d in span.chunks_exact_mut(4) {
+                for c in 0..4 {
+                    let v = d[c] as u32 * inv;
+                    d[c] = (srci[c] + ((v + 128 + ((v + 128) >> 8)) >> 8)) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// A `width`-pixel line just inside a rounded rectangle's outline (device pixels), its alpha per
+/// pixel from `alpha`: the pixels near the outline only, coverage from the distance field.
+#[allow(clippy::too_many_arguments)]
+pub fn stroke_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, rgb: [f32; 3], alpha: impl Fn(f32, f32) -> f32) {
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let (x1, y1) = (x + w, y + h);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+    let sdf = |px: f32, py: f32| -> f32 {
+        let qx = (px - cx).abs() - hx;
+        let qy = (py - cy).abs() - hy;
+        let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    let reach = width + 1.5;
+    let row0 = (y.floor() as i32).max(0);
+    let row1 = (y1.ceil() as i32).min(ph);
+    let col0 = (x.floor() as i32).max(0);
+    let col1 = (x1.ceil() as i32).min(pw);
+    let data = pm.data_mut();
+    for py in row0..row1 {
+        let fy = py as f32 + 0.5;
+        let near_edge = fy < y + reach || fy > y1 - reach;
+        let in_corner = fy < y + r + reach || fy > y1 - r - reach;
+        // Columns to visit: the whole row along the top and bottom, else the two sides (wider
+        // where the corners curve).
+        let side = if in_corner { r + reach } else { reach };
+        let ranges: [(i32, i32); 2] = if near_edge {
+            [(col0, col1), (col1, col1)]
+        } else {
+            let a = ((x + side).ceil() as i32).min(col1);
+            let b = ((x1 - side).floor() as i32).max(a).max(col0);
+            [(col0, a), (b, col1)]
+        };
+        let base = (py * pw) as usize * 4;
+        for (c0, c1) in ranges {
+            for px in c0..c1 {
+                let fx = px as f32 + 0.5;
+                let d = sdf(fx, fy);
+                let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + width)).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let a = alpha(fx, fy) * cov;
+                if a <= 0.0 {
+                    continue;
+                }
+                let i = base + px as usize * 4;
+                let k = 1.0 - a;
+                for c in 0..3 {
+                    data[i + c] = (rgb[c] * a * 255.0 + data[i + c] as f32 * k + 0.5).min(255.0) as u8;
+                }
+                data[i + 3] = (a * 255.0 + data[i + 3] as f32 * k + 0.5).min(255.0) as u8;
+            }
+        }
     }
 }

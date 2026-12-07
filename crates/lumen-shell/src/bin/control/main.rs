@@ -868,7 +868,12 @@ impl Widget for Control {
         let now = self.media.now.lock().unwrap().clone();
         MEDIA.store(now.is_some(), std::sync::atomic::Ordering::Relaxed);
         let in_detail = self.detail.is_some();
+        let prof = std::env::var_os("LUMEN_DRAW_PROFILE").is_some();
+        let mut marks: Vec<(String, std::time::Instant)> = vec![("start".into(), std::time::Instant::now())];
         for (part, x, y, w, _h) in layout() {
+            if prof {
+                marks.push((format!("{part:?}"), std::time::Instant::now()));
+            }
             let hover = self.springs.get(part_id(part) + 1, (self.hover == Some(part) && !in_detail) as u8 as f32);
             let held = self.springs.get(part_id(part) + 2, (self.pressed == Some(part)) as u8 as f32);
             let mut on_of = |on: bool| self.springs.get(part_id(part) + 3, on as u8 as f32);
@@ -979,6 +984,7 @@ impl Widget for Control {
                 }
             }
         }
+        marks.push(("detail".into(), std::time::Instant::now()));
         // The open detail over it all.
         let target = match &self.detail {
             Some(d) if !d.closing => 1.0,
@@ -993,6 +999,17 @@ impl Widget for Control {
             } else {
                 self.draw_detail(c, m, h as f32);
             }
+        }
+        if prof {
+            marks.push(("end".into(), std::time::Instant::now()));
+            let mut out = String::new();
+            for w in marks.windows(2) {
+                let ms = (w[1].1 - w[0].1).as_secs_f64() * 1000.0;
+                if ms > 0.3 {
+                    out += &format!("{} {:.1}  ", w[0].0, ms);
+                }
+            }
+            eprintln!("cc parts: {out}");
         }
     }
 

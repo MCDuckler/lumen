@@ -7,9 +7,8 @@
 
 use std::{collections::HashMap, time::Instant};
 
-use resvg::tiny_skia::{Color as SkColor, GradientStop, LinearGradient, Paint, Point as SkPoint, SpreadMode, Stroke, Transform};
 
-use crate::ui::{rounded_rect_path, Canvas, Color};
+use crate::ui::{Canvas, Color};
 
 pub const ACCENT: Color = [0.04, 0.52, 1.0, 1.0];
 
@@ -109,22 +108,24 @@ impl Canvas {
     /// A thin light-catching rim: bright on the top-left, fainter on the bottom-right.
     pub fn glass_rim(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, strength: f32) {
         let s = self.scale;
-        let Some(path) = rounded_rect_path((x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, (r - 0.5).max(0.0) * s) else {
-            return;
+        // Alpha along the light direction: top-left bright, bottom-right a little.
+        let stops = [(0.0, 0.85), (0.45, 0.12), (0.75, 0.08), (1.0, 0.45)];
+        let (gx, gy) = (w * 0.6 * s, h * s);
+        let len2 = gx * gx + gy * gy;
+        let (ox, oy) = (x * s, y * s);
+        let alpha = |px: f32, py: f32| -> f32 {
+            let t = (((px - ox) * gx + (py - oy) * gy) / len2).clamp(0.0, 1.0);
+            let mut a = stops[3].1;
+            for w in stops.windows(2) {
+                if t <= w[1].0 {
+                    let f = (t - w[0].0) / (w[1].0 - w[0].0);
+                    a = w[0].1 + (w[1].1 - w[0].1) * f;
+                    break;
+                }
+            }
+            (a * strength).clamp(0.0, 1.0)
         };
-        let a = |v: f32| SkColor::from_rgba(1.0, 1.0, 1.0, (v * strength).clamp(0.0, 1.0)).unwrap();
-        let Some(shader) = LinearGradient::new(
-            SkPoint::from_xy(x * s, y * s),
-            SkPoint::from_xy((x + w * 0.6) * s, (y + h) * s),
-            vec![GradientStop::new(0.0, a(0.85)), GradientStop::new(0.45, a(0.12)), GradientStop::new(0.75, a(0.08)), GradientStop::new(1.0, a(0.45))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
-        let stroke = Stroke { width: 1.0 * s, ..Default::default() };
-        self.pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        crate::ui::stroke_rrect(&mut self.pixmap, x * s, y * s, w * s, h * s, r * s, s, [1.0, 1.0, 1.0], alpha);
     }
 
     /// Clear glass over (x, y, w, h): what is already drawn there is magnified by `zoom` in the
