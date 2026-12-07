@@ -150,3 +150,4 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] A Qt app (qt6ct, or any you install) is dark with Lumen blue, rounded buttons/fields/tabs/menus, macOS icons; GNOME's Qt look unchanged.
 - [ ] Pointer looks the same over X11/Qt apps as over the desktop.
 - [ ] An Electron app (VS Code, Vesktop) runs native Wayland; with "native title bar" it gets Lumen's traffic lights.
+- [ ] Control Center › Energy Mode: an app with only a tray icon (or music player without window) is listed under "Running in the Background"; Quit closes it.

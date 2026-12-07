@@ -99,5 +99,5 @@ calls only read in tests.
   timers, end time in `$XDG_RUNTIME_DIR/lumen-timer-KIND`); menu bar shows a stopwatch + minutes.
 - [x] Scrolling long lists (Widget::scroll), "Connecting…" spinner, Night Shift schedule
   (`night_shift = auto`, 21:00–07:00; "Turn On Every Night" in Display).
-- [ ] P8 background apps; real sunset times (needs location); "end of track" media timer.
+- [x] P8 background apps (Energy panel: "Running in the Background", tray items + MPRIS players without a window, Quit = MPRIS Quit or SIGTERM to the bus owner); [ ] real sunset times (needs location); "end of track" media timer.
 - Untested on hardware: clicks in detail rows, password entry, gamma, real timers.

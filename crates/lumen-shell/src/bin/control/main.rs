@@ -532,6 +532,8 @@ const SMALL: f32 = 52.0;
 const BOTTOM_H: f32 = 44.0;
 
 struct Control {
+    /// Open windows (app id, title), to tell background apps from ones with a window.
+    windows: Vec<(String, String)>,
     font: Font,
     bold: Font,
     st: Status,
@@ -794,6 +796,7 @@ impl Control {
             Module::Wifi => w.wifi = true,
             Module::Bluetooth => w.bt = true,
             Module::Sound => w.audio = true,
+            Module::Energy => w.background = true,
             _ => {}
         }
         *self.reader.want.lock().unwrap() = w;
@@ -875,7 +878,8 @@ impl Widget for Control {
         vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 28, material: Material::Slab }]
     }
 
-    fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, _w: u32, h: u32) {
+    fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, _w: u32, h: u32) {
+        self.windows = shell.toplevels.iter().map(|t| (t.app_id.to_lowercase(), t.title.to_lowercase())).collect();
         // Tests: LUMEN_CC_MORPH_LOOP opens and closes the Wi-Fi panel over and over.
         if std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() && !self.springs.moving() {
             match &self.detail {
@@ -1492,6 +1496,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     lumen_shell::single::debug("lumen-control: first status in (or timed out)");
     let mut control = Control {
+        windows: Vec::new(),
         font,
         bold,
         st,

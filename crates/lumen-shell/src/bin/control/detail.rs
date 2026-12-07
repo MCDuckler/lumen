@@ -92,6 +92,8 @@ pub enum Act {
     Sleep,
     Confirm(&'static str),
     Settings(&'static str),
+    /// Quit an app running without a window.
+    QuitApp(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -102,6 +104,8 @@ pub enum Trail {
     /// Wi-Fi: signal 0..100 and whether it locks.
     Signal(u8, bool),
     Battery(u8),
+    /// A "Quit" button.
+    Quit,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -306,6 +310,23 @@ impl Control {
                     };
                     let sub = if b.time.is_empty() { state.to_string() } else if b.state == "charging" { format!("{state} · full in {}", b.time) } else { format!("{state} · {} left", b.time) };
                     v.push(item(Some(Glyph::Battery(b.percent)), &format!("{}%", b.percent), &sub, Trail::None, Act::None));
+                }
+                // macOS's battery menu lists apps using energy: here the ones running without a
+                // window (tray icons, players), each with Quit.
+                let bg: Vec<_> = lists
+                    .background
+                    .iter()
+                    .filter(|a| {
+                        let n = a.name.to_lowercase();
+                        let short = n.split_whitespace().next().unwrap_or(&n).to_string();
+                        !self.windows.iter().any(|(id, title)| (!id.is_empty() && (id.contains(&short) || n.contains(id.as_str()))) || title.contains(&n))
+                    })
+                    .collect();
+                if !bg.is_empty() {
+                    v.push(Row::Section("Running in the Background".into()));
+                    for a in bg {
+                        v.push(Row::Item { glyph: None, title: a.name.clone(), sub: if a.mpris { "Media player".into() } else { "In the menu bar".into() }, trail: Trail::Quit, act: Act::QuitApp(a.bus.clone()), accent: false });
+                    }
                 }
                 v.push(Row::Section("Energy Mode".into()));
                 for (id, title, sub) in [("power-saver", "Low Power", "Saves battery"), ("balanced", "Automatic", "Balanced"), ("performance", "High Power", "Fastest, uses more energy")] {
@@ -534,6 +555,7 @@ impl Control {
                     let trail_w = match trail {
                         Trail::None => 0.0,
                         Trail::Switch(_) => 48.0,
+                        Trail::Quit => 56.0,
                         _ => 40.0,
                     };
                     let busy = d_busy.as_ref().is_some_and(|b| b.0 == *title && matches!(act, Act::Net { .. } | Act::Bt { .. }));
@@ -572,6 +594,13 @@ impl Control {
                             let t = format!("{p}%");
                             let tw = self.font.width(&t, 11.5);
                             c.text(&self.font, &t, ex - tw, cy + 4.0, 11.5, white(0.6));
+                        }
+                        Trail::Quit => {
+                            let tw = self.font.width("Quit", 12.0);
+                            let (bw, bh) = (tw + 20.0, 22.0);
+                            c.rounded_rect(ex - bw, cy - bh / 2.0, bw, bh, bh / 2.0, white(0.14 + 0.1 * held));
+                            c.glass_rim(ex - bw, cy - bh / 2.0, bw, bh, bh / 2.0, 0.3);
+                            c.text(&self.font, "Quit", ex - bw + 10.0, cy + 4.0, 12.0, white(0.9));
                         }
                     }
                 }
@@ -775,6 +804,15 @@ impl Control {
                 }
             }
             Act::Timer(kind, m) => set_timer(kind, m),
+            Act::QuitApp(bus) => {
+                let app = self.reader.lists.lock().unwrap().background.iter().find(|a| a.bus == *bus).cloned();
+                if let Some(app) = app {
+                    super::data::quit_background(&app);
+                    let mut l = self.reader.lists.lock().unwrap();
+                    l.background.retain(|a| a.bus != *bus);
+                    l.version += 1;
+                }
+            }
             Act::Sleep => {
                 run("systemctl suspend");
                 ctl.exit();

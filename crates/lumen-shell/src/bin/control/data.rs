@@ -54,8 +54,71 @@ pub struct Lists {
     pub airplane: bool,
     /// (current, max, device) of the keyboard light.
     pub kbd: Option<(u32, u32, String)>,
+    /// Apps with a tray icon or a media player (whether they have a window is decided where
+    /// the windows are known).
+    pub background: Vec<BgApp>,
     /// Bumped on every read, to redraw.
     pub version: u64,
+}
+
+/// An app that may run without a window: its name and D-Bus name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgApp {
+    pub name: String,
+    pub bus: String,
+    /// An MPRIS player (quits through MPRIS); else a tray item (quits by SIGTERM).
+    pub mpris: bool,
+}
+
+fn read_background() -> Vec<BgApp> {
+    let Ok(conn) = zbus::blocking::Connection::session() else { return Vec::new() };
+    let prop = |bus: &str, path: &str, iface: &str, name: &str| -> Option<zbus::zvariant::OwnedValue> {
+        let p = zbus::blocking::fdo::PropertiesProxy::builder(&conn).destination(bus.to_string()).ok()?.path(path.to_string()).ok()?.build().ok()?;
+        p.get(zbus::names::InterfaceName::try_from(iface.to_string()).ok()?, name).ok()
+    };
+    let mut out = Vec::new();
+    let items: Vec<String> = prop("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems")
+        .and_then(|v| Vec::<String>::try_from(v).ok())
+        .unwrap_or_default();
+    for it in items {
+        let (bus, path) = match it.find('/') {
+            Some(i) => (it[..i].to_string(), it[i..].to_string()),
+            None => (it.clone(), "/StatusNotifierItem".to_string()),
+        };
+        let get = |k: &str| prop(&bus, &path, "org.kde.StatusNotifierItem", k).and_then(|v| String::try_from(v).ok()).filter(|s| !s.is_empty());
+        let name = get("Title").or_else(|| get("Id")).unwrap_or_else(|| bus.clone());
+        out.push(BgApp { name, bus, mpris: false });
+    }
+    for bus in lumen_shell::mpris::players(&conn) {
+        let name = prop(&bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity").and_then(|v| String::try_from(v).ok()).unwrap_or_else(|| bus.trim_start_matches("org.mpris.MediaPlayer2.").to_string());
+        if !out.iter().any(|o: &BgApp| o.name.eq_ignore_ascii_case(&name)) {
+            out.push(BgApp { name, bus, mpris: true });
+        }
+    }
+    out
+}
+
+/// Quits a background app: MPRIS Quit, else SIGTERM to the process owning its bus name.
+pub fn quit_background(app: &BgApp) {
+    if std::env::var_os("LUMEN_CC_DRY").is_some() {
+        eprintln!("[dry] quit {} ({})", app.name, app.bus);
+        return;
+    }
+    let Ok(conn) = zbus::blocking::Connection::session() else { return };
+    if app.mpris {
+        let _ = conn.call_method(Some(app.bus.as_str()), "/org/mpris/MediaPlayer2", Some("org.mpris.MediaPlayer2"), "Quit", &());
+        return;
+    }
+    let pid = conn
+        .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "GetConnectionUnixProcessID", &(app.bus.as_str(),))
+        .ok()
+        .and_then(|r| r.body().deserialize::<u32>().ok());
+    // Never ourselves or something of the session's own.
+    if let Some(pid) = pid.filter(|p| *p > 1 && *p != std::process::id()) {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
 }
 
 /// What a panel needs now; the reader skips the rest (scanning Wi-Fi costs).
@@ -64,6 +127,7 @@ pub struct Want {
     pub wifi: bool,
     pub bt: bool,
     pub audio: bool,
+    pub background: bool,
 }
 
 pub struct Reader {
@@ -266,6 +330,9 @@ pub fn start() -> Reader {
             }
             if want.bt {
                 next.bt = read_bt();
+            }
+            if want.background {
+                next.background = read_background();
             }
             if want.audio {
                 let (s, i) = read_audio();
