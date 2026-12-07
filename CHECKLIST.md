@@ -145,3 +145,8 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Displays: "Larger Text … More Space" changes scale at once; refresh 60/240 Hz switches the panel (watch for a black flash only); brightness slider moves the backlight.
 - [ ] With a monitor: drag it on the map, it snaps to an edge and the real layout follows; resolution choices switch it.
 - [ ] Night Shift switches + colour temperature; AirDrop visibility.
+
+## App theming (2026-12-07)
+- [ ] A Qt app (qt6ct, or any you install) is dark with Lumen blue, rounded buttons/fields/tabs/menus, macOS icons; GNOME's Qt look unchanged.
+- [ ] Pointer looks the same over X11/Qt apps as over the desktop.
+- [ ] An Electron app (VS Code, Vesktop) runs native Wayland; with "native title bar" it gets Lumen's traffic lights.

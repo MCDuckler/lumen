@@ -9,10 +9,8 @@ BIN="$LUMEN_DIR/target/release/lumen-comp"
 export XDG_CURRENT_DESKTOP=Lumen
 export XDG_SESSION_DESKTOP=lumen
 export XDG_SESSION_TYPE=wayland
-export MOZ_ENABLE_WAYLAND=1
-export QT_QPA_PLATFORM="wayland;xcb"
-export ELECTRON_OZONE_PLATFORM_HINT=auto
-export _JAVA_AWT_WM_NONREPARENTING=1
+# Toolkit settings for Lumen only (Qt palette and icons, cursor, Wayland for every toolkit).
+. "$LUMEN_DIR/session/lumen-env.sh"
 
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lumen"
 mkdir -p "$LOG_DIR"

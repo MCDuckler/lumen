@@ -17,6 +17,7 @@ mkdir -p out/portals
 for f in /usr/share/xdg-desktop-portal/portals/*.portal; do ln -sf "$f" out/portals/; done
 cp session/lumen.portal session/lumen-portals.conf out/portals/
 export XDG_DESKTOP_PORTAL_DIR="$PWD/out/portals" XDG_CURRENT_DESKTOP=Lumen
+LUMEN_DIR="$PWD" . session/lumen-env.sh
 extra=(); command -v photoshopper >/dev/null && extra=(--spawn "photoshopper --watch")
 LUMEN_PROFILE=1 LUMEN_DRAW_PROFILE=1 dbus-run-session -- ./target/debug/lumen-comp --backend udev --scale 1.25 --shell --spawn alacritty "${extra[@]}" --exit-after "$SECS" "$@" 2>&1 \
   | sed -u 's/\x1b\[[0-9;]*m//g' | tee out/tty-run.log | grep -E --line-buffered "ERROR|WARN|lumen_comp" 

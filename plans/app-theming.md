@@ -39,4 +39,4 @@ portal backend and session environment).
   menus into the menu bar. Research which apps export on Wayland before building.
 
 ## Progress
-- [x] T1 (org_kde_kwin_blur, verified with alacritty -o window.blur=true)  - [x] T2 (lumen-portal: button-layout + accent; tty-run uses XDG_DESKTOP_PORTAL_DIR, session via install.sh)  - [ ] T3  - [ ] T4  - [ ] T5
+- [x] T1 (org_kde_kwin_blur, verified with alacritty -o window.blur=true)  - [x] T2 (lumen-portal: button-layout + accent; tty-run uses XDG_DESKTOP_PORTAL_DIR, session via install.sh)  - [~] T3 (Qt: qt6ct + Lumen palette + lumen.qss, Fusion; GTK3 already MacTahoe; Kvantum/MacTahoe-kde needs `sudo pacman -S kvantum`; Firefox userChrome not done: the profile is shared with GNOME)  - [x] T4 (session/lumen-env.sh: QT_QPA_PLATFORMTHEME=qt6ct, XCURSOR_THEME from GNOME, Wayland env for Firefox/Qt/Electron/Java; sourced by lumen-session and tty-run)  - [ ] T5
