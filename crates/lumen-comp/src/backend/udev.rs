@@ -742,6 +742,17 @@ impl Udev {
     }
 }
 
+/// Turns off a display's cursor and overlay planes: Lumen draws everything, the pointer
+/// included, on the primary plane, so anything there is left over from another session.
+fn clear_other_planes(surface: &smithay::backend::drm::DrmSurface) {
+    let planes = surface.planes();
+    for p in planes.cursor.iter().chain(planes.overlay.iter()) {
+        if let Err(e) = surface.clear_plane(p.handle) {
+            tracing::debug!("clear plane {:?}: {e}", p.handle);
+        }
+    }
+}
+
 pub fn init(
     event_loop: &mut EventLoop<CalloopData>,
     data: &mut CalloopData,
@@ -847,6 +858,12 @@ pub fn init(
                     // Another session may have changed the ramps.
                     u.gamma_kelvin = None;
                     for h in &mut u.heads {
+                        // activate(false) keeps the planes the other session left: GNOME's
+                        // hardware cursor stayed on screen as a frozen second pointer.
+                        clear_other_planes(h.surface.surface());
+                        for t in &h.extra {
+                            clear_other_planes(t.surface.surface());
+                        }
                         h.surface.reset_buffers();
                         h.pending = false;
                     }

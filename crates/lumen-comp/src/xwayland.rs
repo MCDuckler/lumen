@@ -105,8 +105,19 @@ impl XwmHandler for Lumen {
             return;
         }
         let elem = Window::new_x11_window(window.clone());
-        let size = window.geometry().size;
-        let output = state.space.outputs().next().cloned();
+        let asked = window.geometry();
+        let size = asked.size;
+        // The display it asked to be on (games put themselves at a display's corner), else the first.
+        let output = state
+            .space
+            .outputs()
+            .find(|o| state.space.output_geometry(o).is_some_and(|g| g.contains(asked.loc)))
+            .or_else(|| state.space.outputs().next())
+            .cloned();
+        // Full screen from the start: _NET_WM_STATE_FULLSCREEN set before mapping (SDL, Unity),
+        // or as big as the display (games that size themselves to it without asking).
+        let display = output.as_ref().and_then(|o| state.space.output_geometry(o));
+        let full = window.is_fullscreen() || display.is_some_and(|g| size.w >= g.size.w && size.h >= g.size.h);
         let area = output.map(|o| state.usable_area(&o)).unwrap_or_default();
         let size = (size.w.min(area.size.w).max(1), size.h.min(area.size.h).max(1));
         let step = (state.mapped_count as i32) % 6;
@@ -123,6 +134,9 @@ impl XwmHandler for Lumen {
             s.opened = Some(std::time::Instant::now());
         });
         state.space.map_element(elem, rect.loc, true);
+        if full {
+            state.x11_set_tiled(&window, Tile::Fullscreen, true);
+        }
         state.queue_redraw();
     }
 
@@ -387,7 +401,8 @@ impl Lumen {
         let Some(elem) = find(self, window) else {
             return;
         };
-        let Some(output) = self.space.outputs().next().cloned() else {
+        // the display the window is on (a game full screen on the second monitor)
+        let Some(output) = self.output_for(&elem) else {
             return;
         };
         let current = Rectangle::new(self.space.element_location(&elem).unwrap_or_default(), window.geometry().size);

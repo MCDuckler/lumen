@@ -331,8 +331,7 @@ impl Lumen {
     /// Which top-layer surfaces show on `output`: (top-edge ones, bottom-edge ones). All of
     /// them, unless a full-screen window covers it.
     pub fn top_layers_shown(&self, output: &smithay::output::Output) -> (bool, bool) {
-        let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(output));
-        if fullscreen {
+        if self.fullscreen_on(output) {
             self.fs_reveal
         } else if self.maximized_on(output) {
             // A zoomed window takes the dock's place, as with GNOME's auto-hiding dock: the dock
@@ -341,6 +340,23 @@ impl Lumen {
         } else {
             (true, true)
         }
+    }
+
+    /// A full-screen window covers `output`: one in the fullscreen state, or a borderless X11
+    /// window as big as the display (games that size themselves to it without asking).
+    pub fn fullscreen_on(&self, output: &smithay::output::Output) -> bool {
+        let og = self.space.output_geometry(output);
+        self.space.elements().any(|w| {
+            if !self.space.outputs_for_element(w).contains(output) {
+                return false;
+            }
+            if crate::wm::is_fullscreen(w) {
+                return true;
+            }
+            w.x11_surface().is_some()
+                && !crate::titlebar::has_bar(w)
+                && og.is_some_and(|og| self.space.element_geometry(w).is_some_and(|g| g.contains_rect(og)))
+        })
     }
 
     /// A zoomed (maximized) window is on `output`.
@@ -353,10 +369,16 @@ impl Lumen {
     pub fn update_fs_reveal(&mut self, pos: Point<f64, Logical>) {
         let Some(output) = self.space.output_under(pos).next().cloned() else { return };
         let Some(g) = self.space.output_geometry(&output) else { return };
-        let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(&output));
-        let fullscreen = fullscreen || self.maximized_on(&output);
+        let full = self.fullscreen_on(&output);
+        let fullscreen = full || self.maximized_on(&output);
         let before = self.fs_reveal;
-        if !fullscreen {
+        // A game holding the pointer in its window (confined or locked) keeps the bars away:
+        // aiming at the top of the screen must not pull the menu bar down.
+        let held = full
+            && self.seat.get_pointer().and_then(|p| p.current_focus().map(|f| (p, f))).is_some_and(|(p, f)| {
+                smithay::wayland::pointer_constraints::with_pointer_constraint(&f, &p, |c| c.is_some_and(|c| c.is_active()))
+            });
+        if !fullscreen || held {
             self.fs_reveal = (false, false);
         } else {
             let y = pos.y - g.loc.y as f64;

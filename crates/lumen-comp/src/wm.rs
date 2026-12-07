@@ -75,10 +75,13 @@ pub fn win_state<T>(window: &Window, f: impl FnOnce(&mut WinState) -> T) -> T {
     f(&mut s)
 }
 
+/// Full screen: xdg fullscreen, or an X11 window in _NET_WM_STATE_FULLSCREEN (Wine/Proton,
+/// Unity and SDL games ask for it that way).
 pub fn is_fullscreen(window: &Window) -> bool {
-    window
-        .toplevel()
-        .is_some_and(|t| t.current_state().states.contains(XdgState::Fullscreen))
+    if let Some(t) = window.toplevel() {
+        return t.current_state().states.contains(XdgState::Fullscreen);
+    }
+    window.x11_surface().is_some_and(|x| x.is_fullscreen())
 }
 
 /// Zoomed (xdg maximized, or an X11 window maximized).
@@ -124,7 +127,7 @@ impl Lumen {
         self.queue_redraw();
     }
 
-    fn output_for(&self, window: &Window) -> Option<Output> {
+    pub(crate) fn output_for(&self, window: &Window) -> Option<Output> {
         self.space
             .outputs_for_element(window)
             .into_iter()
@@ -528,7 +531,7 @@ impl Lumen {
         };
         let (dx, dy) = (pos.x - og.loc.x as f64, pos.y - og.loc.y as f64);
         if dx < 1.0 && dy < 1.0 {
-            let busy = self.region.is_some() || self.space.elements().any(is_fullscreen) || self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+            let busy = self.region.is_some() || self.space.outputs().any(|o| self.fullscreen_on(o)) || self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
             if self.corner_armed && !busy {
                 self.corner_armed = false;
                 self.toggle_activities();
