@@ -184,6 +184,21 @@ impl Canvas {
         self.pixmap.draw_pixmap(0, 0, img.as_ref(), &paint, t, None);
     }
 
+    /// `image` with bilinear filtering: for frames in motion (bicubic costs several times more).
+    pub fn image_fast(&mut self, img: &Pixmap, x: f32, y: f32, size: f32, opacity: f32) {
+        let s = self.scale;
+        let k = size * s / img.width().max(img.height()) as f32;
+        let paint = PixmapPaint { opacity, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        let t = Transform::from_row(k, 0.0, 0.0, k, x * s, y * s);
+        self.pixmap.draw_pixmap(0, 0, img.as_ref(), &paint, t, None);
+    }
+
+    /// Draws an already-sized `img` at device pixel (x, y), unscaled (a plain blend).
+    pub fn blit(&mut self, img: &Pixmap, x: i32, y: i32, opacity: f32) {
+        let paint = PixmapPaint { opacity, quality: tiny_skia::FilterQuality::Nearest, ..Default::default() };
+        self.pixmap.draw_pixmap(x, y, img.as_ref(), &paint, Transform::identity(), None);
+    }
+
     /// Draws `img` scaled to cover the whole canvas, centred.
     pub fn cover(&mut self, img: &Pixmap) {
         let (cw, ch) = (self.pixmap.width() as f32, self.pixmap.height() as f32);
@@ -452,4 +467,49 @@ pub fn stroke_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, wid
             }
         }
     }
+}
+
+impl Canvas {
+    /// A copy of the device-pixel rect (x, y, w, h) (clamped to the canvas).
+    pub fn grab(&self, x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32, Pixmap)> {
+        let (pw, ph) = (self.pixmap.width() as i32, self.pixmap.height() as i32);
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(pw), (y + h).min(ph));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let mut out = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+        let row = (x1 - x0) as usize * 4;
+        let src = self.pixmap.data();
+        let dst = out.data_mut();
+        for r in 0..(y1 - y0) as usize {
+            let si = ((y0 as usize + r) * pw as usize + x0 as usize) * 4;
+            dst[r * row..(r + 1) * row].copy_from_slice(&src[si..si + row]);
+        }
+        Some((x0, y0, out))
+    }
+
+    /// Puts a `grab` back (a plain copy: the place must be empty or meant to be replaced).
+    pub fn put(&mut self, x0: i32, y0: i32, img: &Pixmap) {
+        let pw = self.pixmap.width() as usize;
+        let row = img.width() as usize * 4;
+        if x0 < 0 || y0 < 0 || x0 as usize + img.width() as usize > pw || y0 as usize + img.height() as usize > self.pixmap.height() as usize {
+            return;
+        }
+        let src = img.data();
+        let dst = self.pixmap.data_mut();
+        for r in 0..img.height() as usize {
+            let di = ((y0 as usize + r) * pw + x0 as usize) * 4;
+            dst[di..di + row].copy_from_slice(&src[r * row..(r + 1) * row]);
+        }
+    }
+}
+
+/// `img` resampled (bicubic) to `px` square.
+pub fn resized(img: &Pixmap, px: u32) -> Option<Pixmap> {
+    let mut out = Pixmap::new(px.max(1), px.max(1))?;
+    let k = px as f32 / img.width().max(img.height()) as f32;
+    let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+    out.draw_pixmap(0, 0, img.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, 0.0, 0.0), None);
+    Some(out)
 }

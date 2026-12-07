@@ -76,6 +76,8 @@ struct Dock {
     settings_mtime: Option<std::time::SystemTime>,
     /// Each slot's magnification in the last frame.
     scales: Vec<f32>,
+    /// Icons resized to a device-pixel size: (app id, px).
+    sized: HashMap<(String, u32), Pixmap>,
     /// (app id, window id) from the last draw.
     model_windows: Vec<(String, u32)>,
 }
@@ -199,6 +201,11 @@ impl Widget for Dock {
     }
 
     fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, sw: u32, h: u32) {
+        // Tests: LUMEN_DOCK_WIGGLE sweeps the pointer along the dock (frame-rate tests).
+        if std::env::var_os("LUMEN_DOCK_WIGGLE").is_some() {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32() % 1000.0;
+            self.pointer = Some(sw as f32 / 2.0 + self.geo.slab_w * 0.5 * (t * 1.5).sin());
+        }
         self.springs.frame();
         self.reconcile(shell);
         self.model_windows = shell
@@ -257,6 +264,7 @@ impl Widget for Dock {
         // rest-layout point under the pointer where it is.
         let slab_x = (sw - slab_w) / 2.0;
         let mut geo = Geo { icons: Vec::new(), slab_x, slab_w };
+        let moving = self.springs.moving() || !self.bouncing.is_empty() || std::env::var_os("LUMEN_DOCK_WIGGLE").is_some();
         let bottom = TOP + PAD + ICON;
         let mut x = slab_x + PAD;
         let mut sep_x = None;
@@ -284,7 +292,26 @@ impl Widget for Dock {
                 let alpha = present[i].clamp(0.0, 1.0);
                 match self.icon(&slot.app, px) {
                     Some(img) => {
-                        c.image(&img, ix, iy, size, alpha);
+                        // Pre-sized copies per device pixel of size, made once: a frame only
+                        // blends them in (resampling seven icons each frame cost ~1-3 ms).
+                        let dev = (size * c.scale).round().max(1.0) as u32;
+                        let key = (slot.app.id.clone(), dev);
+                        if !self.sized.contains_key(&key) {
+                            if self.sized.len() > 600 {
+                                self.sized.clear();
+                            }
+                            if let Some(p) = lumen_shell::ui::resized(&img, dev) {
+                                self.sized.insert(key.clone(), p);
+                            }
+                        }
+                        match self.sized.get(&key) {
+                            Some(p) => {
+                                let (dx, dy) = ((ix * c.scale + (size * c.scale - dev as f32) / 2.0).round() as i32, (iy * c.scale + (size * c.scale - dev as f32) / 2.0).round() as i32);
+                                c.blit(p, dx, dy, alpha);
+                            }
+                            None => c.image_fast(&img, ix, iy, size, alpha),
+                        }
+                        let _ = moving;
                         if held > 0.01 {
                             c.rounded_rect(ix + 2.0 * scales[i], iy + 2.0 * scales[i], size - 4.0 * scales[i], size - 4.0 * scales[i], size * ICON_RADIUS, [0.0, 0.0, 0.0, 0.28 * held]);
                         }
@@ -370,7 +397,7 @@ impl Widget for Dock {
     }
 
     fn animating(&self) -> bool {
-        !self.bouncing.is_empty() || self.springs.moving() || self.slots.iter().any(|s| s.leaving)
+        std::env::var_os("LUMEN_DOCK_WIGGLE").is_some() || !self.bouncing.is_empty() || self.springs.moving() || self.slots.iter().any(|s| s.leaving)
     }
 
     fn press(&mut self, x: f64, y: f64, _shell: &ShellModel) -> bool {
@@ -513,6 +540,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_seen: 0,
         settings_mtime: None,
         scales: Vec::new(),
+        sized: HashMap::new(),
         model_windows: Vec::new(),
     })
 }

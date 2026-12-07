@@ -26,4 +26,8 @@ fn main() {
     time("liquid_slider", 100, |c| c.liquid_slider(20.0, 100.0, 300.0, 0.5, 0.0));
     time("glass_lens", 50, |c| c.glass_lens(20.0, 20.0, 60.0, 30.0, 15.0, 1.2, 1.0));
     time("fade", 50, |c| c.fade(0.5));
+    let mut icon = resvg::tiny_skia::Pixmap::new(148, 148).unwrap();
+    icon.fill(resvg::tiny_skia::Color::from_rgba8(200, 100, 50, 255));
+    time("image 148->120", 100, |c| c.image(&icon, 20.3, 20.7, 60.0, 1.0));
+    time("image fast", 100, |c| c.image_fast(&icon, 20.3, 20.7, 60.0, 1.0));
 }

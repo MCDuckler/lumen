@@ -128,7 +128,7 @@ fn exec(cmd: &str) {
     let _ = std::process::Command::new("sh").arg("-c").arg(cmd).status();
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 struct Status {
     wifi: bool,
     ssid: String,
@@ -460,7 +460,7 @@ impl Glyph {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Part {
     Wifi,
     Bluetooth,
@@ -551,6 +551,19 @@ struct Control {
     media: Media,
     /// The cover shown, by its file.
     art: Option<(String, Option<resvg::tiny_skia::Pixmap>)>,
+    /// Each part's pixels from the frame it was last drawn, with the key of what it showed.
+    tiles: std::collections::HashMap<Part, (u64, i32, i32, resvg::tiny_skia::Pixmap)>,
+    /// Rects redrawn this frame (None: all of it), for the compositor.
+    damage: Option<Vec<(f32, f32, f32, f32)>>,
+    /// The layout the tiles were drawn for.
+    tiles_layout: Vec<(Part, f32, f32, f32, f32)>,
+    /// The last frame had a detail panel.
+    was_detail: bool,
+    /// All tile keys of this frame together (the grid under a detail panel).
+    grid_hash: u64,
+    /// The detail panel's settled background, and its rows' pixels (as `tiles`).
+    detail_bg: Option<(u64, resvg::tiny_skia::Pixmap)>,
+    row_tiles: std::collections::HashMap<usize, (u64, i32, i32, resvg::tiny_skia::Pixmap)>,
     /// Lists for the detail panels, read on a thread.
     reader: data::Reader,
     lists_seen: u64,
@@ -859,6 +872,12 @@ impl Widget for Control {
     }
 
     fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, _w: u32, h: u32) {
+        // Tests: LUMEN_CC_WIGGLE drags the brightness slider back and forth (frame-rate tests).
+        if std::env::var_os("LUMEN_CC_WIGGLE").is_some() {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32() % 1000.0;
+            self.pressed = Some(Part::Brightness);
+            self.drag = Some(0.5 + 0.4 * (t * 3.0).sin());
+        }
         if self.drag.is_none() {
             self.poll_status();
         }
@@ -870,12 +889,70 @@ impl Widget for Control {
         let in_detail = self.detail.is_some();
         let prof = std::env::var_os("LUMEN_DRAW_PROFILE").is_some();
         let mut marks: Vec<(String, std::time::Instant)> = vec![("start".into(), std::time::Instant::now())];
-        for (part, x, y, w, _h) in layout() {
+        // Everything outside the parts' own springs that they show: a part whose key is the same
+        // as when it was last drawn is copied from then instead of drawn again.
+        let sig = {
+            // (battery_text locks the lists itself: read it first.)
+            let battery = self.battery_text().1;
+            let lists = self.reader.lists.lock().unwrap();
+            let np = now.as_ref().map(|n| (n.title.clone(), n.artist.clone(), n.playing, n.art.clone(), n.can_next, n.can_prev, n.can_pause));
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}",
+                st,
+                np,
+                self.art.as_ref().map(|a| (&a.0, a.1.is_some())),
+                lumen_shell::localsend::visibility(),
+                lumen_shell::localsend::setting("focus"),
+                ["media", "sleep", "off"].map(detail::timer_left),
+                battery,
+                Self::night_on(),
+                lists.airplane,
+                lists.kbd,
+                c.scale,
+            )
+        };
+        let lay = layout();
+        let relaid = lay != self.tiles_layout;
+        if relaid {
+            self.tiles.clear();
+            self.tiles_layout = lay.clone();
+        }
+        let mut damage = Vec::new();
+        let mut grid_hash = 0u64;
+        let q = |v: f32| (v * 1024.0).round() as i32;
+        for (part, x, y, w, ph) in lay {
             if prof {
                 marks.push((format!("{part:?}"), std::time::Instant::now()));
             }
             let hover = self.springs.get(part_id(part) + 1, (self.hover == Some(part) && !in_detail) as u8 as f32);
             let held = self.springs.get(part_id(part) + 2, (self.pressed == Some(part)) as u8 as f32);
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                sig.hash(&mut hs);
+                part.hash(&mut hs);
+                (q(hover), q(held), q(self.springs.peek(part_id(part) + 3))).hash(&mut hs);
+                (self.hover == Some(part), self.pressed == Some(part)).hash(&mut hs);
+                if matches!(part, Part::Brightness | Part::Sound | Part::SoundIcon) {
+                    (self.drag.map(q), self.hold.iter().map(|h| (h.0 as u8, q(h.1), h.2)).collect::<Vec<_>>(), self.status_seq).hash(&mut hs);
+                }
+                // Springs a part keeps for itself (slider beads, lenses).
+                for k in 4..10 {
+                    q(self.springs.peek(part_id(part) + k)).hash(&mut hs);
+                }
+                hs.finish()
+            };
+            grid_hash = grid_hash.rotate_left(5) ^ key;
+            let s = c.scale;
+            let m = 3.0;
+            let (rx, ry, rw, rh) = (((x - m) * s).floor() as i32, ((y - m) * s).floor() as i32, ((w + 2.0 * m) * s).ceil() as i32, ((ph + 2.0 * m) * s).ceil() as i32);
+            if let Some((k, tx, ty, pm)) = self.tiles.get(&part) {
+                if *k == key {
+                    c.put(*tx, *ty, pm);
+                    continue;
+                }
+            }
+            damage.push((x - m, y - m, w + 2.0 * m, ph + 2.0 * m));
             let mut on_of = |on: bool| self.springs.get(part_id(part) + 3, on as u8 as f32);
             match part {
                 Part::Wifi => {
@@ -983,7 +1060,15 @@ impl Widget for Control {
                     g.draw(c, cx, cy, [1.0, 1.0, 1.0, 0.92]);
                 }
             }
+            if let Some((tx, ty, pm)) = c.grab(rx, ry, rw, rh) {
+                self.tiles.insert(part, (key, tx, ty, pm));
+            }
         }
+        // A detail panel draws over everything (and the grid fades under it): whole frames
+        // while one is open and the frame after.
+        self.grid_hash = grid_hash;
+        self.damage = (!relaid && self.detail.is_none() && !self.was_detail).then_some(damage);
+        self.was_detail = self.detail.is_some();
         marks.push(("detail".into(), std::time::Instant::now()));
         // The open detail over it all.
         let target = match &self.detail {
@@ -1009,7 +1094,9 @@ impl Widget for Control {
                     out += &format!("{} {:.1}  ", w[0].0, ms);
                 }
             }
-            eprintln!("cc parts: {out}");
+            if !out.is_empty() {
+                eprintln!("cc parts: {out}");
+            }
         }
     }
 
@@ -1102,6 +1189,10 @@ impl Widget for Control {
             }
             _ => false,
         }
+    }
+
+    fn damage(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        self.damage.clone()
     }
 
     fn animating(&self) -> bool {
@@ -1379,6 +1470,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         springs: Springs::default(),
         media,
         art: None,
+        tiles: std::collections::HashMap::new(),
+        damage: None,
+        tiles_layout: Vec::new(),
+        was_detail: false,
+        grid_hash: 0,
+        detail_bg: None,
+        row_tiles: std::collections::HashMap::new(),
         reader,
         lists_seen: 0,
         detail: None,

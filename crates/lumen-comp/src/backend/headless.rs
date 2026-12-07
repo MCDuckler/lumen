@@ -44,7 +44,10 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
     super::init_dmabuf(state, &display_handle, &renderer);
 
     let (w, h) = opts.size;
-    let mode = Mode { size: (w, h).into(), refresh: 60_000 };
+    // LUMEN_HEADLESS_HZ: frames a second (default 60), to measure clients at the panel's 240.
+    let hz: u64 = std::env::var("LUMEN_HEADLESS_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60).clamp(1, 1000);
+    let frame = Duration::from_micros(1_000_000 / hz);
+    let mode = Mode { size: (w, h).into(), refresh: (hz * 1000) as i32 };
     let output = Output::new(
         "headless".to_string(),
         PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model: "Headless".into() },
@@ -73,7 +76,7 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
 
     event_loop
         .handle()
-        .insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, data| {
+        .insert_source(Timer::from_duration(frame), move |deadline, _, data| {
             let state = &mut data.state;
             let t = state.start_time.elapsed().as_secs_f64();
             let t0 = std::time::Instant::now();
@@ -210,7 +213,13 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
             if exit_after.is_some_and(|e| t >= e) || (exit_after.is_none() && shots.is_empty()) {
                 state.loop_signal.stop();
             }
-            TimeoutAction::ToDuration(Duration::from_millis(16))
+            // Fixed deadlines (like vblanks), not `frame` after this frame's render.
+            let mut next = deadline + frame;
+            let now = std::time::Instant::now();
+            while next < now {
+                next += frame;
+            }
+            TimeoutAction::ToInstant(next)
         })?;
     Ok(())
 }

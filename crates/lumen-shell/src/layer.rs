@@ -162,6 +162,12 @@ pub trait Widget: Sized + 'static {
         false
     }
     /// True while something moves: the widget is then redrawn about 60 times a second.
+    /// What changed since the last frame (logical rects); None = everything. The buffer is
+    /// still drawn whole: this only tells the compositor what to upload again.
+    fn damage(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        None
+    }
+
     fn animating(&self) -> bool {
         false
     }
@@ -204,6 +210,10 @@ pub struct App<W: Widget> {
     widget: W,
     size: (u32, u32),
     asked: (u32, u32),
+    /// LUMEN_DRAW_PROFILE: since when, and draw times this second.
+    prof: Option<(std::time::Instant, Vec<f64>)>,
+    /// The size of the last buffer drawn.
+    last_buffer: (i32, i32),
     scale: i32,
     configured: bool,
     dirty: bool,
@@ -301,6 +311,8 @@ pub fn run_with<W: Widget>(
         widget,
         size: (0, 0),
         asked,
+        prof: None,
+        last_buffer: (0, 0),
         scale: 1,
         configured: false,
         dirty: false,
@@ -433,8 +445,18 @@ impl<W: Widget> App<W> {
         };
         canvas.write_argb(bytes);
         if std::env::var_os("LUMEN_DRAW_PROFILE").is_some() {
-            eprintln!("draw {}: widget {:.2} ms, total {:.2} ms ({}x{} @{s})", self.widget.spec().namespace, t1.as_secs_f64() * 1000.0, t0.elapsed().as_secs_f64() * 1000.0, w, h);
+            // Per second: frames drawn and the median draw time.
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let p = self.prof.get_or_insert_with(|| (std::time::Instant::now(), Vec::new()));
+            p.1.push(ms);
+            if p.0.elapsed().as_secs_f64() >= 1.0 {
+                let mut v = std::mem::take(&mut p.1);
+                v.sort_by(|a, b| a.total_cmp(b));
+                eprintln!("draw {}: {} fps, draw median {:.2} ms, max {:.2} ms ({}x{} @{s})", self.widget.spec().namespace, v.len(), v[v.len() / 2], v[v.len() - 1], w, h);
+                p.0 = std::time::Instant::now();
+            }
         }
+        let _ = t1;
         let surface = self.layer.wl_surface();
         if let Some(glass) = &self.glass {
             glass.clear();
@@ -467,7 +489,19 @@ impl<W: Widget> App<W> {
             }
         }
         surface.set_buffer_scale(s as i32);
-        surface.damage_buffer(0, 0, bw, bh);
+        // A buffer of another size, or the first one: all of it.
+        let full = self.last_buffer != (bw, bh);
+        self.last_buffer = (bw, bh);
+        match self.widget.damage().filter(|_| !full) {
+            Some(rects) => {
+                for (x, y, w, h) in rects {
+                    let (x0, y0) = ((x * s as f32).floor() as i32, (y * s as f32).floor() as i32);
+                    let (x1, y1) = (((x + w) * s as f32).ceil() as i32, ((y + h) * s as f32).ceil() as i32);
+                    surface.damage_buffer(x0, y0, x1 - x0, y1 - y0);
+                }
+            }
+            None => surface.damage_buffer(0, 0, bw, bh),
+        }
         if buffer.attach_to(surface).is_err() {
             return;
         }
@@ -487,7 +521,9 @@ impl<W: Widget> CompositorHandler for App<W> {
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.frame_pending = None;
-        if self.dirty {
+        // While animating, the next frame is drawn as soon as the compositor shows this one:
+        // the display's rate (240 on the panel), not the 16 ms fallback timer's.
+        if self.dirty || self.widget.animating() {
             self.dirty = false;
             self.relayout_or_draw(qh);
         }
