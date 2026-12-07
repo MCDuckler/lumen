@@ -126,4 +126,4 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Moving along the dock magnifies icons smoothly (Settings › Dock › Magnification turns it off).
 - [ ] Opening an app that isn't kept in the dock grows its icon in; quitting it shrinks it away (separator fades with it).
 - [ ] Running dots fade in/out; the name label swells in above the hovered icon and fades.
-- [ ] Control Center sliders and the detail morph feel smooth (draws ~6 ms now, was 18–34 ms).
+- [ ] Control Center sliders, the Wi-Fi panel and dock magnification run at the panel's 240 Hz: `grep 'draw lumen-' out/tty-run.log` shows ~240 fps while dragging/hovering.

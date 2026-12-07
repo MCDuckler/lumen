@@ -1094,7 +1094,7 @@ impl Widget for Control {
                     out += &format!("{} {:.1}  ", w[0].0, ms);
                 }
             }
-            if !out.is_empty() {
+            if !out.is_empty() && std::env::var_os("LUMEN_CC_PARTS").is_some() {
                 eprintln!("cc parts: {out}");
             }
         }

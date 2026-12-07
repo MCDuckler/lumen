@@ -12,6 +12,6 @@ mkdir -p out
 export LIBSEAT_BACKEND=logind RUST_LOG="${RUST_LOG:-info}" LUMEN_SHELL_DEBUG=1
 echo "lumen: quitting after ${SECS}s; Ctrl+Alt+Backspace quits now. Log: out/tty-run.log"
 extra=(); command -v photoshopper >/dev/null && extra=(--spawn "photoshopper --watch")
-LUMEN_PROFILE=1 dbus-run-session -- ./target/debug/lumen-comp --backend udev --scale 1.25 --shell --spawn alacritty "${extra[@]}" --exit-after "$SECS" "$@" 2>&1 \
+LUMEN_PROFILE=1 LUMEN_DRAW_PROFILE=1 dbus-run-session -- ./target/debug/lumen-comp --backend udev --scale 1.25 --shell --spawn alacritty "${extra[@]}" --exit-after "$SECS" "$@" 2>&1 \
   | sed -u 's/\x1b\[[0-9;]*m//g' | tee out/tty-run.log | grep -E --line-buffered "ERROR|WARN|lumen_comp" 
 echo "lumen exited ($?). Log: $(pwd)/out/tty-run.log"

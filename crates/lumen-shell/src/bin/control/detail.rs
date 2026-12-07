@@ -580,9 +580,7 @@ impl Control {
             }
             ry += rh;
         }
-        if std::env::var_os("LUMEN_DRAW_PROFILE").is_some() {
-            eprintln!("detail: rows built {:.2} ms, background {:.2} ms, all {:.2} ms", t_rows.as_secs_f64() * 1e3, t_bg.as_secs_f64() * 1e3, t0.elapsed().as_secs_f64() * 1e3);
-        }
+        let _ = (t_rows, t_bg);
         if let Some(d) = self.detail.as_mut() {
             d.rows = rows;
             d.tops = tops;
