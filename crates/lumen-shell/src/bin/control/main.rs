@@ -978,7 +978,16 @@ impl Widget for Control {
             let mut on_of = |on: bool| self.springs.get(part_id(part) + 3, on as u8 as f32);
             match part {
                 Part::Wifi => {
-                    let sub = if !st.wifi { "Off".to_string() } else if st.ssid.is_empty() { "Not connected".to_string() } else { st.ssid.clone() };
+                    // owly has the card for Apple AirDrop: say so rather than "Not connected".
+                    let sub = if lumen_shell::apple::link_up() {
+                        "Paused".to_string()
+                    } else if !st.wifi {
+                        "Off".to_string()
+                    } else if st.ssid.is_empty() {
+                        "Not connected".to_string()
+                    } else {
+                        st.ssid.clone()
+                    };
                     let on = on_of(st.wifi);
                     self.tile(c, x, y, w, on, hover, held, Glyph::Wifi, "Wi-Fi", &sub, true);
                 }
@@ -997,6 +1006,7 @@ impl Widget for Control {
                     let sub = match vis {
                         Visibility::Off => "Receiving Off".to_string(),
                         Visibility::Everyone => "Everyone".to_string(),
+                        Visibility::For(s) if lumen_shell::apple::link_up() => format!("iPhones too · {} min", s.div_ceil(60)),
                         Visibility::For(s) => format!("Everyone · {} min", s.div_ceil(60)),
                     };
                     let on = on_of(vis != Visibility::Off);

@@ -109,5 +109,5 @@ Intel AX211 8086:7e40 = Exclusive mode: Wi-Fi pauses while the radio is up.
 - [x] Send: share sheet cell "iPhone & Mac" (pauses Wi-Fi while the sheet is open, or uses the
   link lumen-drop already holds); found devices listed, progress ring from owly's byte count.
 - [x] owly children get PDEATHSIG, so a crash never leaves Wi-Fi paused.
-- [ ] Control Center AirDrop tile: say "Wi-Fi paused" while the radio is up.
+- [x] Control Center: Wi-Fi tile "Paused", AirDrop tile "iPhones too · N min" while the radio is up.
 - [ ] USB Wi-Fi stick as a dedicated AWDL radio (Wi-Fi never pauses).
