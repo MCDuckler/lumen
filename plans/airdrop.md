@@ -99,3 +99,15 @@ visibility setting is just `airdrop = off` in settings.conf so far.
 - Where should received files go: ~/Downloads (default) or ask each time?
 - Auto-accept from your own iPhone once paired?
 - Is buying a USB Wi-Fi dongle for real AirDrop (P5) worth it?
+
+## Apple AirDrop (owly) — 2026-12-07
+Via owly 0.5 (AUR `owly`: owlyd lends the Wi-Fi card to AWDL; polkit lets the active seat).
+Intel AX211 8086:7e40 = Exclusive mode: Wi-Fi pauses while the radio is up.
+- [x] Receive: lumen-drop holds `owly radio up` + `owly receive` only while AirDrop is
+  "Everyone for 10 Minutes"; Accept/Decline banner (owly declines itself after 15 s); files in
+  ~/Downloads with the usual Received banner; links get Open/Copy. Off → Wi-Fi back.
+- [x] Send: share sheet cell "iPhone & Mac" (pauses Wi-Fi while the sheet is open, or uses the
+  link lumen-drop already holds); found devices listed, progress ring from owly's byte count.
+- [x] owly children get PDEATHSIG, so a crash never leaves Wi-Fi paused.
+- [ ] Control Center AirDrop tile: say "Wi-Fi paused" while the radio is up.
+- [ ] USB Wi-Fi stick as a dedicated AWDL radio (Wi-Fi never pauses).

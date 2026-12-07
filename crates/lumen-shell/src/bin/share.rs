@@ -38,10 +38,72 @@ struct Share {
     thumb: Arc<Mutex<Option<Pixmap>>>,
     peers: Vec<Peer>,
     sends: HashMap<String, Arc<Transfer>>,
+    /// Apple AirDrop through owly, when installed.
+    apple: Option<Arc<Mutex<AppleScan>>>,
     pointer: Option<(f32, f32)>,
     receiving: bool,
     opened: Instant,
     asked: Instant,
+}
+
+/// Looking for iPhones and Macs: the Wi-Fi card switches to Apple's link (Wi-Fi pauses while
+/// the sheet is open, unless AirDrop already holds it for "Everyone for 10 Minutes").
+#[derive(Default)]
+struct AppleScan {
+    phase: Phase,
+    devices: Vec<lumen_shell::apple::Device>,
+    radio: Option<lumen_shell::apple::Radio>,
+}
+
+#[derive(Default, Clone, PartialEq)]
+enum Phase {
+    #[default]
+    Idle,
+    Starting,
+    Looking,
+    Failed(String),
+}
+
+const SCAN: &str = "apple-scan";
+
+fn apple_peer(fp: String, alias: String) -> Peer {
+    let phone = ["iPhone", "iPad"].iter().any(|k| alias.contains(k));
+    Peer {
+        fingerprint: fp,
+        alias,
+        device_type: if phone { "mobile" } else { "desktop" }.into(),
+        device_model: "Apple".into(),
+        ip: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+        port: 0,
+        https: true,
+        seen: 0,
+    }
+}
+
+fn scan(apple: Arc<Mutex<AppleScan>>) {
+    use lumen_shell::apple;
+    if !apple::link_up() {
+        apple.lock().unwrap().phase = Phase::Starting;
+        match apple::Radio::up() {
+            Ok(r) => apple.lock().unwrap().radio = Some(r),
+            Err(e) => {
+                apple.lock().unwrap().phase = Phase::Failed(e);
+                return;
+            }
+        }
+    }
+    apple.lock().unwrap().phase = Phase::Looking;
+    // Until the sheet closes (it holds the other reference).
+    while Arc::strong_count(&apple) > 1 {
+        let a = apple.clone();
+        apple::browse(6, move |d| {
+            let mut s = a.lock().unwrap();
+            if !s.devices.iter().any(|o| o.name == d.name) {
+                s.devices.push(d);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 }
 
 fn human(bytes: u64) -> String {
@@ -113,6 +175,16 @@ impl Share {
 
     fn start(&mut self, i: usize) {
         let Some(peer) = self.peers.get(i).cloned() else { return };
+        if peer.fingerprint == SCAN {
+            if let Some(a) = &self.apple {
+                let idle = matches!(a.lock().unwrap().phase, Phase::Idle | Phase::Failed(_));
+                if idle {
+                    let a = a.clone();
+                    std::thread::spawn(move || scan(a));
+                }
+            }
+            return;
+        }
         if let Some(t) = self.sends.get(&peer.fingerprint) {
             if matches!(*t.state.lock().unwrap(), SendState::Waiting | SendState::Sending | SendState::Sent) {
                 return;
@@ -121,6 +193,27 @@ impl Share {
         let t = Arc::new(Transfer { state: Mutex::new(SendState::Waiting), sent: 0.into(), total: self.total });
         self.sends.insert(peer.fingerprint.clone(), t.clone());
         let files = self.files.clone();
+        if let Some(name) = peer.fingerprint.strip_prefix("apple:").map(str::to_string) {
+            std::thread::spawn(move || {
+                use lumen_shell::apple::SendUpdate;
+                let r = lumen_shell::apple::send(&name, &files, |u| match u {
+                    SendUpdate::Accepted => *t.state.lock().unwrap() = SendState::Sending,
+                    SendUpdate::Progress(a, _) => {
+                        *t.state.lock().unwrap() = SendState::Sending;
+                        t.sent.store(a, Ordering::Relaxed);
+                    }
+                });
+                *t.state.lock().unwrap() = match r {
+                    Ok(()) => {
+                        t.sent.store(t.total, Ordering::Relaxed);
+                        SendState::Sent
+                    }
+                    Err(e) if e == "declined" => SendState::Declined,
+                    Err(e) => SendState::Failed(e),
+                };
+            });
+            return;
+        }
         std::thread::spawn(move || ls::send(&peer, &files, &t));
     }
 
@@ -225,6 +318,16 @@ impl Widget for Share {
                 Some((SendState::Declined, _)) => ("Declined".to_string(), [1.0, 0.45, 0.42, 1.0]),
                 Some((SendState::Busy, _)) => ("Busy".to_string(), [1.0, 0.45, 0.42, 1.0]),
                 Some((SendState::Failed(_), _)) => ("Failed".to_string(), [1.0, 0.45, 0.42, 1.0]),
+                None if p.fingerprint == SCAN => {
+                    let phase = self.apple.as_ref().map(|a| a.lock().unwrap().phase.clone()).unwrap_or_default();
+                    match phase {
+                        Phase::Idle => ("Pauses Wi-Fi".to_string(), [1.0, 1.0, 1.0, 0.45]),
+                        Phase::Starting => ("Pausing Wi-Fi…".to_string(), dim),
+                        Phase::Looking => ("Looking…".to_string(), dim),
+                        Phase::Failed(_) => ("Unavailable".to_string(), [1.0, 0.45, 0.42, 1.0]),
+                    }
+                }
+                None if p.device_model == "Apple" => ("AirDrop".to_string(), [1.0, 1.0, 1.0, 0.45]),
                 None => (if p.is_phone() { "Phone" } else { "Computer" }.to_string(), [1.0, 1.0, 1.0, 0.45]),
             };
             let sw = self.font.width(&status, 11.5);
@@ -260,7 +363,7 @@ impl Widget for Share {
     }
 
     fn animating(&self) -> bool {
-        self.peers.is_empty() || self.busy()
+        self.peers.is_empty() || self.busy() || self.apple.as_ref().is_some_and(|a| matches!(a.lock().unwrap().phase, Phase::Starting | Phase::Looking))
     }
 
     fn tick(&mut self) -> bool {
@@ -268,13 +371,22 @@ impl Widget for Share {
             self.asked = Instant::now();
             std::thread::spawn(ls::ask_around);
         }
-        let peers = ls::peers();
+        let mut peers: Vec<Peer> = ls::peers().into_iter().take(4).collect();
+        if let Some(a) = &self.apple {
+            let s = a.lock().unwrap();
+            for d in &s.devices {
+                peers.push(apple_peer(format!("apple:{}", d.name), d.name.clone()));
+            }
+            if s.phase != Phase::Looking || s.devices.is_empty() {
+                peers.push(apple_peer(SCAN.into(), "iPhone & Mac".into()));
+            }
+        }
         let changed = peers.iter().map(|p| &p.fingerprint).ne(self.peers.iter().map(|p| &p.fingerprint));
         if changed {
             // Keep the order people appeared in, so nobody jumps under the pointer.
             let mut next: Vec<Peer> = self.peers.iter().filter_map(|o| peers.iter().find(|p| p.fingerprint == o.fingerprint).cloned()).collect();
             next.extend(peers.into_iter().filter(|p| !self.peers.iter().any(|o| o.fingerprint == p.fingerprint)));
-            next.truncate(5);
+            next.truncate(6);
             self.peers = next;
         }
         // Test hook: send to the first person as soon as one shows up.
@@ -301,6 +413,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::thread::spawn(ls::ask_around);
     let receiving = ls::receiver_running();
+    let apple = lumen_shell::apple::available().then(|| Arc::new(Mutex::new(AppleScan::default())));
+    // AirDrop holds Apple's link already: look right away (Wi-Fi is paused anyway).
+    if let Some(a) = apple.clone().filter(|_| lumen_shell::apple::link_up()) {
+        std::thread::spawn(move || scan(a));
+    }
     layer::run(Share {
         font,
         bold,
@@ -309,6 +426,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumb,
         peers: ls::peers().into_iter().take(5).collect(),
         sends: HashMap::new(),
+        apple,
         pointer: None,
         receiving,
         opened: Instant::now(),

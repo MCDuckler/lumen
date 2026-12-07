@@ -132,3 +132,9 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Menus (dock right-click, menu bar, tray) open at once, fade in, no lag; a click outside closes them.
 - [ ] Zoomed (green button / Super+Ctrl+Return) windows keep title bar, corners, shadow.
 - [ ] Full screen (Super+Ctrl+F): pointer at top edge shows menu bar, at bottom edge the dock; hidden dock not clickable.
+
+## Apple AirDrop (owly)
+- [ ] Control Center › AirDrop → "Everyone for 10 Minutes": banner "AirDrop is on for everyone", Wi-Fi drops.
+- [ ] iPhone share sheet shows this computer; send a photo → Accept banner → file in ~/Downloads + Received banner.
+- [ ] AirDrop off (or 10 minutes over): Wi-Fi reconnects by itself.
+- [ ] `lumen-share photo.jpg` → click "iPhone & Mac" → Wi-Fi pauses, iPhone appears, click it → iPhone asks, ring fills, "Sent"; closing the sheet brings Wi-Fi back.

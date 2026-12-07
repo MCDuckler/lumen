@@ -139,6 +139,8 @@ struct Drop_ {
     notifier: Notifier,
     answers: Answers,
     dir: PathBuf,
+    /// Who the last accepted Apple request came from (owly prints paths without a sender).
+    apple_from: Mutex<String>,
 }
 
 
@@ -525,7 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = zbus::blocking::Connection::session()?;
     let answers: Answers = Default::default();
     listen_answers(answers.clone());
-    let drop = Arc::new(Drop_ { session: Mutex::new(None), notifier: Notifier { conn }, answers, dir: downloads() });
+    let drop = Arc::new(Drop_ { session: Mutex::new(None), notifier: Notifier { conn }, answers, dir: downloads(), apple_from: Mutex::new(String::new()) });
     let listener = TcpListener::bind(("0.0.0.0", PORT))?;
     let tls = match tls_acceptor() {
         Ok(a) => Some(Arc::new(a)),
@@ -552,6 +554,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => eprintln!("lumen-drop: no multicast ({e}); reachable by address only"),
     }
     eprintln!("lumen-drop: “{}” on :{PORT}, saving to {}", alias(), drop.dir.display());
+    if lumen_shell::apple::available() {
+        let d = drop.clone();
+        std::thread::spawn(move || apple_loop(d));
+    }
     // Once per login: say so when the firewall keeps phones out.
     if let Some(cmd) = firewall_blocks() {
         eprintln!("lumen-drop: the firewall blocks port {PORT}; to receive run: {cmd}");
@@ -575,4 +581,103 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     Ok(())
+}
+
+// ---------- Apple AirDrop (owly) ----------
+
+/// Apple devices can send while AirDrop is "Everyone for 10 Minutes": the Wi-Fi card switches
+/// to Apple's link for that time (Wi-Fi pauses) and back when it ends or is turned off.
+/// LocalSend keeps working the whole time on whatever network there is.
+fn apple_loop(drop: Arc<Drop_>) {
+    use lumen_shell::apple::{Event, Radio, Receiver};
+    // Receiver before Radio: dropped in this order (stop receiving, then give Wi-Fi back).
+    let mut on: Option<(Receiver, Radio, std::sync::mpsc::Receiver<Event>)> = None;
+    let mut retry_at = Instant::now();
+    let mut said_failed = false;
+    loop {
+        let want = matches!(ls::visibility(), ls::Visibility::For(_)) || std::env::var_os("LUMEN_APPLE_ALWAYS").is_some();
+        if !want {
+            said_failed = false;
+            if on.take().is_some() {
+                eprintln!("lumen-drop: Apple AirDrop off, Wi-Fi back");
+            }
+        } else if on.is_none() && Instant::now() >= retry_at {
+            match Radio::up() {
+                Ok(radio) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    match Receiver::start(&drop.dir, &alias(), tx) {
+                        Ok(rcv) => {
+                            eprintln!("lumen-drop: Apple AirDrop on (Wi-Fi paused)");
+                            drop.notifier.notify("AirDrop is on for everyone", "iPhones and Macs nearby can send to you. Wi-Fi is paused until AirDrop turns off.", &[], 6000);
+                            on = Some((rcv, radio, rx));
+                        }
+                        Err(e) => {
+                            eprintln!("lumen-drop: owly receive: {e}");
+                            retry_at = Instant::now() + Duration::from_secs(60);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("lumen-drop: Apple AirDrop: {e}");
+                    if !said_failed {
+                        drop.notifier.notify("iPhones can't see this computer", &format!("The Wi-Fi card couldn't switch to AirDrop: {e}"), &[], 0);
+                        said_failed = true;
+                    }
+                    retry_at = Instant::now() + Duration::from_secs(60);
+                }
+            }
+        }
+        let mut lost = false;
+        if let Some((rcv, radio, rx)) = on.as_mut() {
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    Event::Request { from, files, urls, .. } => {
+                        let (summary, body) = if files.is_empty() {
+                            (from.clone(), format!("would like to share {}", if urls.len() == 1 { format!("a link: {}", urls[0]) } else { format!("{} links", urls.len()) }))
+                        } else {
+                            let list: Vec<(String, String)> = files.iter().map(|f| (f.name.clone(), if f.kind.contains("image") || f.kind.contains("png") || f.kind.contains("jpeg") || f.kind.contains("heic") { "image/".into() } else if f.kind.contains("movie") || f.kind.contains("video") { "video/".into() } else { String::new() })).collect();
+                            let total: u64 = files.iter().map(|f| f.size).sum();
+                            (from.clone(), format!("would like to share {} ({})", describe(&list), human(total)))
+                        };
+                        let auto = std::env::var_os("LUMEN_APPLE_AUTO_ACCEPT").is_some();
+                        // owly declines by itself after 15 s.
+                        let id = if auto { 0 } else { drop.notifier.notify(&summary, &body, &["accept", "Accept", "decline", "Decline"], 14_000) };
+                        let yes = auto || wait_answer(&drop.answers, id, Duration::from_secs(14)).as_deref() == Some("accept");
+                        rcv.answer(yes);
+                        if yes {
+                            *drop.apple_from.lock().unwrap() = from;
+                        }
+                    }
+                    Event::Received(paths) => {
+                        let from = drop.apple_from.lock().unwrap().clone();
+                        drop.received(if from.is_empty() { "an Apple device" } else { &from }, paths);
+                    }
+                    Event::Url(url) => {
+                        let id = drop.notifier.notify("Link from AirDrop", &url, &["open", "Open", "copy", "Copy"], 0);
+                        let answers = drop.answers.clone();
+                        std::thread::spawn(move || match wait_answer(&answers, id, Duration::from_secs(3600)).as_deref() {
+                            Some("open") if url.starts_with("http://") || url.starts_with("https://") => {
+                                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                            }
+                            Some("copy") => {
+                                let _ = std::process::Command::new("wl-copy").arg(&url).status();
+                            }
+                            _ => {}
+                        });
+                    }
+                    Event::Failed(why) => {
+                        drop.notifier.notify("AirDrop transfer failed", &why, &[], 0);
+                    }
+                    Event::Withdrawn => {}
+                }
+            }
+            lost = !radio.alive() || !rcv.alive();
+        }
+        if lost {
+            eprintln!("lumen-drop: Apple AirDrop stopped by itself; trying again in 30 s");
+            on = None;
+            retry_at = Instant::now() + Duration::from_secs(30);
+        }
+        std::thread::sleep(Duration::from_millis(if on.is_some() { 200 } else { 1000 }));
+    }
 }
