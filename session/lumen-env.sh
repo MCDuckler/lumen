@@ -8,7 +8,11 @@ if [ ! -e "$_qtct/qt6ct.conf" ] && [ -d "${LUMEN_DIR:-$HOME/IdeaProjects/lumen}/
   mkdir -p "$_qtct/qss"
   cp "${LUMEN_DIR:-$HOME/IdeaProjects/lumen}/session/qt6ct/colors/Lumen.conf" "$_qtct/colors/Lumen.conf"
   cp "${LUMEN_DIR:-$HOME/IdeaProjects/lumen}/session/qt6ct/qss/lumen.qss" "$_qtct/qss/lumen.qss"
-  sed -e "s|@COLORS@|$_qtct/colors/Lumen.conf|" -e "s|@QSS@|$_qtct/qss/lumen.qss|" "${LUMEN_DIR:-$HOME/IdeaProjects/lumen}/session/qt6ct/qt6ct.conf" > "$_qtct/qt6ct.conf"
+  # Kvantum with MacTahoe (its own palette, translucent with KDE blur) when installed; else
+  # Fusion in Lumen's palette with Lumen's stylesheet.
+  if [ -e /usr/lib/qt6/plugins/styles/libkvantum.so ]; then _st=kvantum _cu=false _qss=; else _st=Fusion _cu=true _qss="$_qtct/qss/lumen.qss"; fi
+  sed -e "s|@COLORS@|$_qtct/colors/Lumen.conf|" -e "s|@QSS@|$_qss|" -e "s|@STYLE@|$_st|" -e "s|@CUSTOM@|$_cu|" "${LUMEN_DIR:-$HOME/IdeaProjects/lumen}/session/qt6ct/qt6ct.conf" > "$_qtct/qt6ct.conf"
+  unset _st _cu _qss
 fi
 command -v qt6ct >/dev/null && export QT_QPA_PLATFORMTHEME=qt6ct
 # The pointer apps draw (X11 apps, Qt) matches the one Lumen draws.
