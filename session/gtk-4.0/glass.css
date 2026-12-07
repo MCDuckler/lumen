@@ -1,0 +1,294 @@
+/* Lumen Liquid Glass for GTK 4 / libadwaita (dark), loaded after MacTahoe's gtk-Dark.css.
+ *
+ * The window is see-through glass: GTK hands the backdrop-filter blur to the compositor
+ * (Lumen: ext-background-effect, drawn with its glass lens and rim; GNOME: Mutter's blur).
+ * Chrome (header bars, toolbars, sidebars) sits on the glass without fills; content views get
+ * a light veil so text stays readable; controls are frosted pills; window buttons are traffic
+ * lights. Colours match Lumen's shell: accent #0a84ff, text #f5f5f7, hairlines white 8 %.
+ * :not(#glass) gives ID-level specificity over the theme's long selectors.
+ * Previous version: glass.css.bak-2026-12-07.
+ */
+
+/* libadwaita's palette (variables in libadwaita >= 1.6; the @define-colors for older code). */
+:root {
+  --accent-bg-color: #0a84ff;
+  --accent-color: #4ca0ff;
+  --accent-fg-color: #ffffff;
+  --window-bg-color: rgb(22 22 24 / 0.52);
+  --window-fg-color: #f5f5f7;
+  --view-bg-color: rgb(14 14 16 / 0.42);
+  --view-fg-color: #f5f5f7;
+  --headerbar-bg-color: transparent;
+  --headerbar-fg-color: #f5f5f7;
+  --headerbar-border-color: rgb(255 255 255 / 0.08);
+  --headerbar-backdrop-color: transparent;
+  --headerbar-shade-color: rgb(255 255 255 / 0.06);
+  --sidebar-bg-color: rgb(255 255 255 / 0.035);
+  --sidebar-fg-color: #f5f5f7;
+  --sidebar-backdrop-color: rgb(255 255 255 / 0.02);
+  --sidebar-border-color: rgb(255 255 255 / 0.08);
+  --secondary-sidebar-bg-color: rgb(255 255 255 / 0.02);
+  --card-bg-color: rgb(255 255 255 / 0.06);
+  --card-fg-color: #f5f5f7;
+  --dialog-bg-color: rgb(30 30 32 / 0.62);
+  --dialog-fg-color: #f5f5f7;
+  --popover-bg-color: rgb(28 28 30 / 0.50);
+  --popover-fg-color: #f5f5f7;
+  --thumbnail-bg-color: rgb(255 255 255 / 0.06);
+  --border-color: rgb(255 255 255 / 0.08);
+}
+@define-color accent_bg_color #0a84ff;
+@define-color accent_color #4ca0ff;
+@define-color accent_fg_color #ffffff;
+@define-color window_fg_color #f5f5f7;
+@define-color view_fg_color #f5f5f7;
+@define-color headerbar_fg_color #f5f5f7;
+@define-color borders rgba(255, 255, 255, 0.08);
+
+window { font-family: "Geist", "Adwaita Sans", sans-serif; }
+
+/* ── The window: glass ─────────────────────────────────────────────────────────────── */
+window.background:not(.popup):not(.tooltip):not(#glass),
+window.background.csd:not(.popup):not(.tooltip):not(#glass) {
+  background-color: rgba(22, 22, 24, 0.52);
+  backdrop-filter: blur(12px);
+  color: #f5f5f7;
+}
+window.csd:not(.maximized):not(.tiled):not(.fullscreen):not(#glass) {
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10), 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+/* Chrome on the glass, no fill. */
+headerbar:not(#glass),
+.titlebar:not(#glass),
+toolbarview > .top-bar:not(#glass),
+toolbarview > .bottom-bar:not(#glass),
+toolbarview > .top-bar headerbar:not(#glass),
+tabbar:not(#glass),
+tabbar > .box:not(#glass),
+searchbar > revealer > box:not(#glass),
+actionbar > revealer > box:not(#glass),
+.navigation-view:not(#glass),
+navigation-view:not(#glass),
+toolbarview:not(#glass),
+.toolbar:not(#glass),
+stack:not(#glass),
+viewstack:not(#glass) {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+toolbarview > .top-bar.raised:not(#glass),
+headerbar.raised:not(#glass) {
+  box-shadow: inset 0 -1px rgba(255, 255, 255, 0.08);
+}
+
+/* Sidebars: a lighter pane of the same glass. */
+.sidebar-pane:not(#glass),
+.sidebar-pane toolbarview:not(#glass),
+.navigation-sidebar:not(#glass),
+placessidebar:not(#glass),
+placessidebar > scrolledwindow > viewport > list:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+.navigation-sidebar > row:not(#glass),
+placessidebar row:not(#glass) {
+  border-radius: 8px;
+  margin: 1px 6px;
+}
+.navigation-sidebar > row:selected:not(#glass),
+placessidebar row:selected:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #f5f5f7;
+}
+
+/* Content: a veil over the glass so text stays readable. */
+.view:not(#glass),
+gridview:not(#glass),
+columnview:not(#glass),
+textview > text:not(#glass),
+.content-pane:not(#glass),
+.history-view:not(#glass) {
+  background-color: rgba(14, 14, 16, 0.42);
+}
+.view:selected:not(#glass),
+row:selected:not(#glass) {
+  background-color: rgba(10, 132, 255, 0.35);
+}
+
+/* Cards / boxed lists. */
+.card:not(#glass),
+list.boxed-list:not(#glass),
+.boxed-list:not(#glass),
+preferencesgroup list:not(#glass) {
+  border-radius: 14px;
+  background-color: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* ── Controls: frosted pills ───────────────────────────────────────────────────────── */
+button:not(.flat):not(.link):not(.titlebutton):not(#glass),
+.linked > button:not(#glass),
+spinbutton > button:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.10);
+  background-image: none;
+  color: #f5f5f7;
+  border: none;
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.10), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+button:not(.flat):not(.link):not(.titlebutton):hover:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+button:not(.flat):not(.link):not(.titlebutton):active:not(#glass),
+button:checked:not(.flat):not(#glass) {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+button.flat:hover:not(#glass),
+headerbar button:hover:not(.titlebutton):not(#glass) {
+  background-color: rgba(255, 255, 255, 0.10);
+  border-radius: 10px;
+}
+button.pill:not(#glass) { border-radius: 9999px; font-weight: 600; }
+button.suggested-action:not(#glass),
+button.suggested-action:not(.flat):not(#glass) {
+  background-color: #0a84ff;
+  color: #ffffff;
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.25);
+}
+button.suggested-action:hover:not(#glass) { background-color: #2b95ff; }
+button.destructive-action:not(#glass) { background-color: rgba(255, 69, 58, 0.85); color: #ffffff; }
+
+entry:not(#glass),
+spinbutton:not(#glass),
+.search-entry:not(#glass),
+searchentry:not(#glass),
+dropdown > button:not(#glass),
+combobox > button:not(#glass) {
+  background-color: rgba(0, 0, 0, 0.25);
+  color: #f5f5f7;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+entry:focus-within:not(#glass),
+searchentry:focus-within:not(#glass) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 3px rgba(10, 132, 255, 0.55);
+}
+
+switch:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+switch:checked:not(#glass) { background-color: #34c759; }
+switch > slider:not(#glass) {
+  background-color: #ffffff;
+  border-radius: 9999px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+scale > trough:not(#glass),
+progressbar > trough:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+scale > trough > highlight:not(#glass),
+progressbar > trough > progress:not(#glass) {
+  background-color: #0a84ff;
+  border-radius: 9999px;
+}
+scale > trough > slider:not(#glass) {
+  background-color: #ffffff;
+  border-radius: 9999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+checkbutton check:checked:not(#glass),
+checkbutton radio:checked:not(#glass) {
+  background-color: #0a84ff;
+  color: #ffffff;
+}
+scrollbar slider:not(#glass) {
+  background-color: rgba(255, 255, 255, 0.35);
+  border-radius: 9999px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+/* ── Window buttons: traffic lights ────────────────────────────────────────────────── */
+/* The button stays a transparent hit area; its icon is the 13 px light. */
+windowcontrols > button:not(#glass),
+windowcontrols > button:hover:not(#glass),
+windowcontrols > button:active:not(#glass) {
+  min-width: 0;
+  min-height: 0;
+  padding: 0 3px;
+  margin: 0;
+  background: none;
+  box-shadow: none;
+  border: none;
+}
+windowcontrols > button > image:not(#glass) {
+  min-width: 13px;
+  min-height: 13px;
+  padding: 0;
+  margin: 0;
+  -gtk-icon-size: 9px;
+  border-radius: 9999px;
+  background-image: none;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.3);
+  color: transparent;
+}
+windowcontrols > button.close > image:not(#glass) { background-color: #ff5f57; }
+windowcontrols > button.minimize > image:not(#glass) { background-color: #febc2e; }
+windowcontrols > button.maximize > image:not(#glass) { background-color: #28c840; }
+windowcontrols:hover > button > image:not(#glass) { color: rgba(0, 0, 0, 0.6); }
+window:backdrop windowcontrols:not(:hover) > button > image:not(#glass) { background-color: rgba(255, 255, 255, 0.22); }
+
+/* ── Menus and popovers: floating glass ────────────────────────────────────────────── */
+popover > contents:not(#glass),
+popover.menu > contents:not(#glass) {
+  border-radius: 18px;
+  padding: 6px;
+  background-color: rgba(28, 28, 30, 0.50);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 22px 55px rgba(0, 0, 0, 0.34);
+  color: #f5f5f7;
+}
+popover > arrow:not(#glass) { background-color: rgba(28, 28, 30, 0.50); }
+popover.menu modelbutton:not(#glass),
+popover.menu row:not(#glass) {
+  min-height: 28px;
+  border-radius: 9px;
+  padding: 0 12px;
+  font-weight: 500;
+}
+popover.menu modelbutton:hover:not(#glass),
+popover.menu modelbutton:selected:not(#glass) {
+  background-color: #0a84ff;
+  color: #ffffff;
+}
+popover.menu separator:not(#glass) { background-color: rgba(255, 255, 255, 0.10); margin: 4px 8px; }
+
+/* Dialogs (AdwDialog sheets, alerts): the same glass, a little denser. */
+dialog-host > dialog > floating-sheet > sheet:not(#glass),
+.alert sheet:not(#glass),
+window.dialog.message:not(#glass) {
+  background-color: rgba(30, 30, 32, 0.62);
+  border-radius: 22px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+tooltip.background:not(#glass) {
+  background-color: rgba(28, 28, 30, 0.85);
+  border-radius: 8px;
+  color: #f5f5f7;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+/* Toasts / OSD. */
+toast:not(#glass),
+.osd:not(#glass) {
+  background-color: rgba(28, 28, 30, 0.70);
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+}

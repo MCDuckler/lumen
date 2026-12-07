@@ -396,7 +396,7 @@ impl Lumen {
                 Tile::Fullscreen => self.space.output_geometry(&output).unwrap_or_default(),
                 Tile::Maximized => {
                     // Leave room for the title bar we draw.
-                    let mut a = self.usable_area(&output);
+                    let mut a = self.zoom_area(&output);
                     if !window.is_decorated() {
                         let tb = crate::titlebar::HEIGHT as i32;
                         a.loc.y += tb;

@@ -334,9 +334,18 @@ impl Lumen {
         let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(output));
         if fullscreen {
             self.fs_reveal
+        } else if self.maximized_on(output) {
+            // A zoomed window takes the dock's place, as with GNOME's auto-hiding dock: the dock
+            // comes up when the pointer reaches the bottom edge.
+            (true, self.fs_reveal.1)
         } else {
             (true, true)
         }
+    }
+
+    /// A zoomed (maximized) window is on `output`.
+    pub fn maximized_on(&self, output: &smithay::output::Output) -> bool {
+        self.space.elements().any(|w| crate::wm::is_maximized(w) && self.space.outputs_for_element(w).contains(output))
     }
 
     /// Full screen: the pointer at the top edge brings the menu bar down, at the bottom the
@@ -345,6 +354,7 @@ impl Lumen {
         let Some(output) = self.space.output_under(pos).next().cloned() else { return };
         let Some(g) = self.space.output_geometry(&output) else { return };
         let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(&output));
+        let fullscreen = fullscreen || self.maximized_on(&output);
         let before = self.fs_reveal;
         if !fullscreen {
             self.fs_reveal = (false, false);

@@ -81,6 +81,14 @@ pub fn is_fullscreen(window: &Window) -> bool {
         .is_some_and(|t| t.current_state().states.contains(XdgState::Fullscreen))
 }
 
+/// Zoomed (xdg maximized, or an X11 window maximized).
+pub fn is_maximized(window: &Window) -> bool {
+    if let Some(t) = window.toplevel() {
+        return t.current_state().states.contains(XdgState::Maximized);
+    }
+    window.x11_surface().is_some_and(|x| x.is_maximized())
+}
+
 impl Lumen {
     pub fn window_for(&self, surface: &WlSurface) -> Option<Window> {
         self.space
@@ -130,6 +138,15 @@ impl Lumen {
         let mut zone = layer_map_for_output(output).non_exclusive_zone();
         zone.loc += geo.loc;
         zone
+    }
+
+    /// Where a zoomed window goes: the usable area down to the bottom edge, since the dock
+    /// hides while a window is zoomed.
+    pub fn zoom_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        let geo = self.space.output_geometry(output).unwrap_or_default();
+        let mut a = self.usable_area(output);
+        a.size.h = geo.loc.y + geo.size.h - a.loc.y;
+        a
     }
 
     /// First buffer of a window: centre it in the usable area, slightly cascaded.
@@ -187,7 +204,7 @@ impl Lumen {
             let target = if state == XdgState::Fullscreen {
                 self.space.output_geometry(&output).unwrap_or_default()
             } else {
-                let mut a = self.usable_area(&output);
+                let mut a = self.zoom_area(&output);
                 if crate::titlebar::has_bar(&window) {
                     let bar = crate::titlebar::HEIGHT as i32;
                     a.loc.y += bar;
