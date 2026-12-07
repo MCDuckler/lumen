@@ -87,6 +87,9 @@ pub struct Lumen {
     pub cursor_status: smithay::input::pointer::CursorImageStatus,
     /// Our own pointer over a window edge we let you resize (wins over the client's).
     pub cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    /// Over a full-screen window: the menu bar (top) and dock (bottom) shown while the pointer
+    /// is at that edge, as on macOS.
+    pub fs_reveal: (bool, bool),
     /// The last title-bar press, for double clicks.
     pub last_bar_click: Option<(smithay::desktop::Window, std::time::Instant)>,
     /// Where each app's last window closed (manage.rs).
@@ -212,6 +215,7 @@ impl Lumen {
             minimized: Vec::new(),
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
             cursor_override: None,
+            fs_reveal: (false, false),
             last_bar_click: None,
             window_memory: std::collections::HashMap::new(),
             draw_cursor: false,
@@ -317,6 +321,47 @@ impl Lumen {
         closed
     }
 
+    /// Which top-layer surfaces show on `output`: (top-edge ones, bottom-edge ones). All of
+    /// them, unless a full-screen window covers it.
+    pub fn top_layers_shown(&self, output: &smithay::output::Output) -> (bool, bool) {
+        let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(output));
+        if fullscreen {
+            self.fs_reveal
+        } else {
+            (true, true)
+        }
+    }
+
+    /// Full screen: the pointer at the top edge brings the menu bar down, at the bottom the
+    /// dock up; leaving their area hides them again.
+    pub fn update_fs_reveal(&mut self, pos: Point<f64, Logical>) {
+        let Some(output) = self.space.output_under(pos).next().cloned() else { return };
+        let Some(g) = self.space.output_geometry(&output) else { return };
+        let fullscreen = self.space.elements().any(|w| crate::wm::is_fullscreen(w) && self.space.outputs_for_element(w).contains(&output));
+        let before = self.fs_reveal;
+        if !fullscreen {
+            self.fs_reveal = (false, false);
+        } else {
+            let y = pos.y - g.loc.y as f64;
+            let h = g.size.h as f64;
+            let (mut top, mut bottom) = self.fs_reveal;
+            if y <= 1.0 {
+                top = true;
+            } else if y > 48.0 {
+                top = false;
+            }
+            if y >= h - 2.0 {
+                bottom = true;
+            } else if y < h - 110.0 {
+                bottom = false;
+            }
+            self.fs_reveal = (top, bottom);
+        }
+        if before != self.fs_reveal {
+            self.queue_redraw();
+        }
+    }
+
     /// The surface under the pointer: overlay and top layers, then windows, then bottom and
     /// background layers.
     /// In the overview: the search field's surface under `pos`, if any (everything else there
@@ -359,8 +404,18 @@ impl Lumen {
                     .map(|(s, p)| (s, (p + geo.loc + output_geo.loc).to_f64()))
             })
         };
+        let shown = self.top_layers_shown(output);
+        let in_top = || {
+            map.layer_under(Layer::Top, pos - output_geo.loc.to_f64()).filter(|l| layer_shown(l, shown)).and_then(|surface| {
+                let geo = map.layer_geometry(surface)?;
+                let local = pos - output_geo.loc.to_f64() - geo.loc.to_f64();
+                surface
+                    .surface_under(local, WindowSurfaceType::ALL)
+                    .map(|(s, p)| (s, (p + geo.loc + output_geo.loc).to_f64()))
+            })
+        };
         in_layer(Layer::Overlay)
-            .or_else(|| in_layer(Layer::Top))
+            .or_else(in_top)
             .or_else(|| {
                 // A title bar we draw is no client's surface.
                 if self.titlebar_under(pos).is_some() {
@@ -402,4 +457,17 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// Whether a top-layer surface shows given `shown` = (top-edge, bottom-edge) from
+/// [`Lumen::top_layers_shown`]: bottom-anchored ones (the dock) with the bottom edge, the rest
+/// (menu bar, popovers) with the top.
+pub fn layer_shown(l: &smithay::desktop::LayerSurface, shown: (bool, bool)) -> bool {
+    use smithay::wayland::shell::wlr_layer::Anchor;
+    let a = l.cached_state().anchor;
+    if a.contains(Anchor::BOTTOM) && !a.contains(Anchor::TOP) {
+        shown.1
+    } else {
+        shown.0
+    }
 }

@@ -423,6 +423,7 @@ impl Lumen {
                 if !self.seat.get_pointer().unwrap().is_grabbed() {
                     self.update_edge_cursor(pos);
                 }
+                self.update_fs_reveal(pos);
                 let under = if self.region.is_some() { None } else if self.overview.is_some() { self.search_under(pos) } else { self.surface_under(pos) };
                 pointer.motion(self, under, &MotionEvent { location: pos, serial, time: event.time_msec() });
                 pointer.frame(self);
@@ -442,6 +443,7 @@ impl Lumen {
                 if !self.seat.get_pointer().unwrap().is_grabbed() {
                     self.update_edge_cursor(pos);
                 }
+                self.update_fs_reveal(pos);
                 let under = if self.region.is_some() { None } else if self.overview.is_some() { self.search_under(pos) } else { self.surface_under(pos) };
 
                 pointer.motion(

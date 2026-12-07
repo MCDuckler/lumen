@@ -130,3 +130,5 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Dock: stays centred while magnifying (no sliding left/right), no jump when the pointer first enters.
 - [ ] Control Center: tile → detail panel morph is smooth (Wi-Fi, Bluetooth, Sound).
 - [ ] Menus (dock right-click, menu bar, tray) open at once, fade in, no lag; a click outside closes them.
+- [ ] Zoomed (green button / Super+Ctrl+Return) windows keep title bar, corners, shadow.
+- [ ] Full screen (Super+Ctrl+F): pointer at top edge shows menu bar, at bottom edge the dock; hidden dock not clickable.

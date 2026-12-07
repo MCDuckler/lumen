@@ -209,6 +209,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (Some(s), _) => st.tile_focused(s),
                     (None, "cycle") => st.cycle_app_windows(1),
                     (None, "hideothers") => st.hide_others(),
+                    (None, "fs") => {
+                        if let Some(t) = st.focused_window().and_then(|w| w.toplevel().cloned()) {
+                            let sf = t.wl_surface().clone();
+                            st.set_fullscreen(&sf, true);
+                        }
+                    }
+                    (None, "reveal") => st.fs_reveal = (true, false),
                     _ => {}
                 }
                 if let Some(w) = st.focused_window() {

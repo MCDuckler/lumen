@@ -332,13 +332,17 @@ impl Pipeline {
             }
         }
         self.bars.retain(|k, _| used.contains(k));
-        // A fullscreen window hides the menu bar and dock, as on macOS.
-        let fullscreen = state.space.elements().any(crate::wm::is_fullscreen);
-        let above_layers: &[Layer] = if fullscreen { &[Layer::Overlay] } else { &[Layer::Top, Layer::Overlay] };
-        let above = layers(renderer, output, scale, above_layers);
+        // A fullscreen window hides the menu bar and dock, as on macOS, until the pointer goes
+        // to the top (menu bar) or bottom (dock) edge.
+        let shown = state.top_layers_shown(output);
+        let fullscreen = shown != (true, true);
+        let mut above = layers_where(renderer, output, scale, Layer::Top, |l| crate::state::layer_shown(l, shown));
+        above.extend(layers(renderer, output, scale, &[Layer::Overlay]));
         let mut regions = glass_regions(state, output, scale);
         if fullscreen {
-            regions.clear();
+            // Glass of hidden surfaces goes too: keep the half of the screen that is shown.
+            let half = size.h as f64 / 2.0;
+            regions.retain(|r| if r.rect.loc.y < half { shown.0 } else { shown.1 });
         }
         // The app switcher: glass in the middle of the screen, its content drawn on top later.
         let mut switcher: Option<(Rectangle<f64, Physical>, GlesTexture)> = None;
@@ -904,6 +908,23 @@ fn layers(renderer: &mut GlesRenderer, output: &Output, scale: f64, which: &[Lay
     out
 }
 
+/// The surfaces of one layer that pass `keep`, bottom first.
+fn layers_where(renderer: &mut GlesRenderer, output: &Output, scale: f64, layer: Layer, keep: impl Fn(&LayerSurface) -> bool) -> Vec<Elem> {
+    let map = layer_map_for_output(output);
+    let mut out = Vec::new();
+    let surfaces: Vec<LayerSurface> = map.layers_on(layer).rev().filter(|l| keep(l)).cloned().collect();
+    for surface in surfaces {
+        let Some(geo) = map.layer_geometry(&surface) else {
+            continue;
+        };
+        let loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale);
+        let mut elems: Vec<Elem> = surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
+        elems.reverse();
+        out.extend(elems);
+    }
+    out
+}
+
 /// Wallpaper-level layers and windows, bottom first.
 /// One window's surfaces, bottom first, and how to frame them.
 pub struct WindowDraw {
@@ -1178,7 +1199,9 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let toplevel = window.toplevel();
         let tiled = toplevel.is_some_and(|t| {
             let st = t.current_state().states;
-            st.contains(XdgState::Maximized) || st.contains(XdgState::Fullscreen)
+            // Zoomed and tiled windows keep their corners, shadow and title bar, as on macOS;
+            // only full screen goes bare.
+            st.contains(XdgState::Fullscreen)
         });
         // A client with its own shadow margin (libadwaita/GTK CSD) already rounds and shadows itself.
         // Its root surface then has a margin around the frame. Subsurfaces outside the frame (the
