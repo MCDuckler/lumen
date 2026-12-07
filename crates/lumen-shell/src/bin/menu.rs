@@ -83,6 +83,8 @@ fn row(label: impl Into<String>, keys: &'static str, what: Do, enabled: bool) ->
 
 struct Menu {
     regular: Font,
+    /// The menu bar's title face (the panel's), so the copy drawn on the pill lines up.
+    bar: Font,
     bold: Font,
     /// For the ⌘ ⇧ ⌃ glyphs Geist lacks.
     symbols: Font,
@@ -386,13 +388,13 @@ impl Widget for Menu {
             (sw as f32 / 2.0 + off - w / 2.0, sh as f32 - MARGIN - hh)
         } else {
             let (name, _) = self.app(shell);
-            self.titles = menubar::titles(&self.regular, &self.bold, &name);
+            self.titles = menubar::titles(&self.bar, &self.bold, &name);
             let Some((title, bold, tx, _)) = self.titles.get(self.open).cloned() else {
                 return;
             };
             // The title again on its pill (the glass under it blurs the bar's own text).
             let base = HEIGHT as f32 / 2.0 + TEXT * 0.36;
-            let font = if bold { &self.bold } else { &self.regular };
+            let font = if bold { &self.bold } else { &self.bar };
             // Dark over a light backdrop, as the bar's own text.
             let v = if shell.backdrop.is_some_and(|l| l > 160) { 0.08 } else { 1.0 };
             c.text(font, &title, tx, base, TEXT, [v, v, v, 1.0]);
@@ -534,6 +536,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let regular = Font::load("Geist").or_else(|| Font::load("sans")).ok_or("no font")?;
+    let bar = Font::load("Geist:medium").or_else(|| Font::load("Geist")).ok_or("no font")?;
     let bold = Font::load("Geist:bold").or_else(|| Font::load("sans:bold")).ok_or("no font")?;
     let symbols = Font::load("Adwaita Sans").or_else(|| Font::load("DejaVu Sans")).ok_or("no symbol font")?;
     let mut springs = Springs::default();
@@ -541,6 +544,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let selected = std::env::var("LUMEN_TEST_MENU_ROW").ok().and_then(|v| v.parse().ok());
     layer::run(Menu {
         regular,
+        bar,
         bold,
         symbols,
         apps: all,
