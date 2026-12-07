@@ -479,6 +479,9 @@ impl Lumen {
                     }
                     return;
                 }
+                if event.state() == ButtonState::Pressed && self.close_menus_outside(pointer.current_location()) {
+                    return;
+                }
                 if let Some(start) = self.region {
                     // Choosing a screenshot region: left drag picks it, any other button cancels.
                     let loc = pointer.current_location();

@@ -297,6 +297,26 @@ impl Lumen {
         })
     }
 
+    /// A press outside an open menu (lumen-menu's popup-sized surface) closes it, as a popup
+    /// grab would: the menu is told it is closed and the press goes nowhere. Returns whether a
+    /// menu was closed.
+    pub fn close_menus_outside(&mut self, pos: Point<f64, Logical>) -> bool {
+        let mut closed = false;
+        for o in self.space.outputs() {
+            let Some(g) = self.space.output_geometry(o) else { continue };
+            let map = layer_map_for_output(o);
+            let local = pos - g.loc.to_f64();
+            for l in map.layers().filter(|l| l.namespace() == "lumen-menu") {
+                let inside = map.layer_geometry(l).is_some_and(|r| r.to_f64().contains(local));
+                if !inside {
+                    l.layer_surface().send_close();
+                    closed = true;
+                }
+            }
+        }
+        closed
+    }
+
     /// The surface under the pointer: overlay and top layers, then windows, then bottom and
     /// background layers.
     /// In the overview: the search field's surface under `pos`, if any (everything else there

@@ -425,6 +425,14 @@ impl<W: Widget> App<W> {
             self.dirty = true;
             return;
         }
+        // The widget's size may change between frames (a menu switching titles).
+        let want = self.widget.size(&self.model);
+        if want != self.asked {
+            self.asked = want;
+            self.layer.set_size(want.0, want.1);
+            self.layer.commit();
+            return; // drawn on configure
+        }
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return;
@@ -444,6 +452,9 @@ impl<W: Widget> App<W> {
             }
         };
         canvas.write_argb(bytes);
+        if std::env::var_os("LUMEN_DRAW_EACH").is_some() {
+            eprintln!("draw {} {:.2} ms (widget {:.2} ms, {}x{} @{s})", self.widget.spec().namespace, t0.elapsed().as_secs_f64() * 1e3, t1.as_secs_f64() * 1e3, w, h);
+        }
         if std::env::var_os("LUMEN_DRAW_PROFILE").is_some() {
             // Per second: frames drawn and the median draw time.
             let ms = t0.elapsed().as_secs_f64() * 1000.0;

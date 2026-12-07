@@ -17,12 +17,19 @@ use smithay_client_toolkit::{
     shell::wlr_layer::{Anchor, Layer},
 };
 
-const ROW: f32 = 24.0;
+// macOS Tahoe menu metrics (pt): 22 rows, 5 pt inset around the rows, the text 20 pt in from
+// the panel's edge (a checkmark column), separators 11 pt tall inset 10.
+const ROW: f32 = 22.0;
 const SEP: f32 = 11.0;
 const PAD: f32 = 5.0;
-const RADIUS: f32 = 12.0;
-const MIN_W: f32 = 220.0;
+const RADIUS: f32 = 11.0;
+const MIN_W: f32 = 200.0;
+const TEXT_X: f32 = 22.0;
 const ACCENT: [f32; 4] = [0.04, 0.52, 1.0, 1.0];
+/// Room around the panel inside the surface (its edge highlight, a hair of slack).
+const MARGIN: f32 = 2.0;
+/// The panel's gap under the menu bar.
+const DROP: f32 = 4.0;
 
 #[derive(Clone)]
 enum Do {
@@ -60,6 +67,8 @@ struct DockAt {
     bottom: f32,
     /// The app's music player, if it has one with a track.
     player: Option<lumen_shell::mpris::NowPlaying>,
+    /// Kept in the dock (read once: the lookup can run gsettings).
+    kept: bool,
 }
 
 #[derive(Clone)]
@@ -98,7 +107,7 @@ impl Menu {
             .iter()
             .filter(|t| apps::for_app_id(&self.apps, &t.app_id).map(|a| a.id.as_str()).unwrap_or(t.app_id.as_str()) == d.app.id)
             .collect();
-        let kept = apps::pinned(&self.apps).iter().any(|a| a.id == d.app.id);
+        let kept = d.kept;
         let mut v = Vec::new();
         // Its music first, as macOS's Music menu: what plays and the transport.
         if let Some(p) = &d.player {
@@ -223,15 +232,15 @@ impl Menu {
         for it in items {
             match it {
                 Item::Row { label, keys, .. } => {
-                    let lw = self.regular.width(label, TEXT) + 28.0 + 16.0;
-                    let kw = if keys.is_empty() { 0.0 } else { self.symbols.width(keys, TEXT) + 36.0 };
+                    let lw = self.regular.width(label, TEXT) + TEXT_X + 16.0;
+                    let kw = if keys.is_empty() { 0.0 } else { self.symbols.width(keys, TEXT) + 32.0 };
                     w = w.max(lw + kw + 12.0);
                     h += ROW;
                 }
                 Item::Sep => h += SEP,
             }
         }
-        (w.min(520.0), h)
+        (w.min(420.0).ceil(), h)
     }
 
     /// The row index under (x, y), if it can be picked.
@@ -270,7 +279,6 @@ impl Menu {
         if to != self.open {
             self.open = to;
             self.selected = None;
-            self.springs.snap(2, 0.0);
         }
     }
 
@@ -323,18 +331,30 @@ impl Widget for Menu {
     fn spec(&self) -> Spec {
         // The whole screen takes input while a menu is open: a click anywhere else closes it
         // (and goes nowhere, as on macOS).
-        Spec {
-            namespace: "lumen-menu",
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            margin: (0, 0, 0, 0),
-            exclusive_zone: -1,
-            keyboard: true,
-        }
+        // Only as big as the menu (a full-screen surface cost ~15 ms a frame): the compositor
+        // closes it on a press anywhere else, as a popup grab. Menu-bar menus take the bar's
+        // strip too, so moving over another title switches to its menu.
+        let (anchor, margin) = if let Some(d) = &self.dock {
+            (Anchor::BOTTOM, (0, 0, (d.bottom - MARGIN).max(0.0) as i32, 0))
+        } else if let Some(t) = &self.tray {
+            (Anchor::TOP | Anchor::LEFT, (0, 0, 0, ((t.cx - 12.0 - MARGIN).max(6.0)) as i32))
+        } else {
+            (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, 0, 0, 0))
+        };
+        Spec { namespace: "lumen-menu", layer: Layer::Overlay, anchor, margin, exclusive_zone: -1, keyboard: true }
     }
 
-    fn size(&self, _shell: &ShellModel) -> (u32, u32) {
-        (0, 0)
+    fn size(&self, shell: &ShellModel) -> (u32, u32) {
+        let (w, h) = self.size_for(&self.items(shell));
+        if let Some(d) = &self.dock {
+            // Centred on the screen like the dock; the menu sits over its icon, off centre.
+            let off = (d.cx - d.dock_w / 2.0).abs();
+            ((2.0 * off + w + 2.0 * MARGIN).ceil() as u32, (h + 2.0 * MARGIN).ceil() as u32)
+        } else if self.tray.is_some() {
+            ((w + 2.0 * MARGIN).ceil() as u32, (HEIGHT as f32 + DROP + h + MARGIN).ceil() as u32)
+        } else {
+            (0, (HEIGHT as f32 + DROP + h + MARGIN).ceil() as u32)
+        }
     }
 
     fn glass(&self, _shell: &ShellModel, _w: u32, _h: u32) -> Vec<GlassRect> {
@@ -354,16 +374,16 @@ impl Widget for Menu {
         self.springs.frame();
         let items = self.items(shell);
         let (w, h) = self.size_for(&items);
-        let k = self.springs.get(2, 1.0).clamp(0.0, 1.2);
-        let hh = h * (0.92 + 0.08 * k.min(1.0));
-        let a = k.min(1.0);
-        let (x, y) = if let Some(t) = &self.tray {
+        // macOS shows menus at once and fades them in over a few frames: no unfolding.
+        let a = self.springs.get(2, 1.0).clamp(0.0, 1.0);
+        let hh = h;
+        let (x, y) = if self.tray.is_some() {
             // Under its icon, as macOS menu-bar extras.
-            ((t.cx - 12.0).min(sw as f32 - w - 6.0).max(6.0), HEIGHT as f32 + 3.0)
+            (MARGIN, HEIGHT as f32 + DROP)
         } else if let Some(d) = &self.dock {
-            // Above the icon, growing upwards from the dock.
-            let icon_x = (sw as f32 - d.dock_w) / 2.0 + d.cx;
-            ((icon_x - w / 2.0).min(sw as f32 - w - 6.0).max(6.0), sh as f32 - d.bottom - hh)
+            // Above the icon.
+            let off = d.cx - d.dock_w / 2.0;
+            (sw as f32 / 2.0 + off - w / 2.0, sh as f32 - MARGIN - hh)
         } else {
             let (name, _) = self.app(shell);
             self.titles = menubar::titles(&self.regular, &self.bold, &name);
@@ -376,12 +396,21 @@ impl Widget for Menu {
             // Dark over a light backdrop, as the bar's own text.
             let v = if shell.backdrop.is_some_and(|l| l > 160) { 0.08 } else { 1.0 };
             c.text(font, &title, tx, base, TEXT, [v, v, v, 1.0]);
-            // Unfolds downwards: a quick spring on the height, the content fading in with it.
-            ((tx - 9.0).min(sw as f32 - w - 6.0).max(6.0), HEIGHT as f32 + 3.0)
+            ((tx - 9.0).min(sw as f32 - w - 6.0).max(6.0), HEIGHT as f32 + DROP)
         };
         self.panel = (x, y, w, hh);
-        // Darker frost so rows read over anything.
-        c.rounded_rect(x, y, w, hh, RADIUS, [0.07, 0.07, 0.08, 0.5 * a]);
+        // macOS's dark menu material: a deep translucent grey over the blur, a hairline light
+        // rim inside a dark outline.
+        c.rounded_rect(x, y, w, hh, RADIUS, [0.12, 0.12, 0.13, 0.62 * a]);
+        {
+            // Brighter along the top, as light from above.
+            let sc = c.scale;
+            let (top, bot) = (y * sc, (y + hh) * sc);
+            lumen_shell::ui::stroke_rrect(&mut c.pixmap, x * sc, y * sc, w * sc, hh * sc, RADIUS * sc, sc, [1.0, 1.0, 1.0], |_, py| {
+                let t = ((py - top) / (bot - top)).clamp(0.0, 1.0);
+                (0.20 - 0.12 * t) * a
+            });
+        }
         let mut ry = y + PAD;
         for (i, it) in items.iter().enumerate() {
             if ry + ROW > y + hh + 1.0 {
@@ -389,25 +418,25 @@ impl Widget for Menu {
             }
             match it {
                 Item::Sep => {
-                    c.rounded_rect(x + 14.0, ry + SEP / 2.0 - 0.5, w - 28.0, 1.0, 0.5, [1.0, 1.0, 1.0, 0.13 * a]);
+                    c.rounded_rect(x + 10.0 + PAD, ry + SEP / 2.0 - 0.5, w - 20.0 - 2.0 * PAD, 1.0, 0.5, [1.0, 1.0, 1.0, 0.12 * a]);
                     ry += SEP;
                 }
                 Item::Row { label, keys, enabled, checked, .. } => {
                     let sel = self.selected == Some(i) && *enabled;
                     if sel {
-                        c.rounded_rect(x + PAD, ry, w - 2.0 * PAD, ROW, 7.0, [ACCENT[0], ACCENT[1], ACCENT[2], 0.95 * a]);
+                        c.rounded_rect(x + PAD, ry, w - 2.0 * PAD, ROW, 6.0, [ACCENT[0], ACCENT[1], ACCENT[2], a]);
                     }
-                    let alpha = if *enabled { 0.96 } else { 0.35 } * a;
-                    let col = [1.0, 1.0, 1.0, alpha];
+                    let alpha = if *enabled { 0.92 } else { 0.28 } * a;
+                    let col = [1.0, 1.0, 1.0, if sel { a } else { alpha }];
                     let tb = ry + ROW / 2.0 + TEXT * 0.36;
                     if *checked {
-                        c.polyline(&[(x + 14.0, ry + 12.0), (x + 17.5, ry + 15.5), (x + 23.0, ry + 8.5)], 1.6, col);
+                        c.polyline(&[(x + 9.5, ry + 11.5), (x + 12.5, ry + 14.5), (x + 17.0, ry + 8.0)], 1.5, col);
                     }
-                    c.text(&self.regular, label, x + 28.0, tb, TEXT, col);
+                    c.text(&self.regular, label, x + TEXT_X, tb, TEXT, col);
                     if !keys.is_empty() {
                         let kw = self.symbols.width(keys, TEXT);
-                        let kc = [1.0, 1.0, 1.0, if sel { alpha } else { 0.5 * a }];
-                        c.text(&self.symbols, keys, x + w - 16.0 - kw, tb, TEXT, kc);
+                        let kc = [1.0, 1.0, 1.0, if sel { a } else { 0.45 * a }];
+                        c.text(&self.symbols, keys, x + w - 12.0 - kw, tb, TEXT, kc);
                     }
                     ry += ROW;
                 }
@@ -491,7 +520,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let player = zbus::blocking::Connection::session()
             .ok()
             .and_then(|c| lumen_shell::mpris::all(&c).into_iter().find(|p| lumen_shell::mpris::is_app(p, &app.id, &app.name)));
-        DockAt { app, cx: f(2), dock_w: f(3), bottom: f(4), player }
+        let kept = apps::pinned(&all).iter().any(|a| a.id == app.id);
+        DockAt { app, cx: f(2), dock_w: f(3), bottom: f(4), player, kept }
     });
     // lumen-menu --sni BUS MENU_PATH ICON_CX TITLE
     let tray = (args.first().map(String::as_str) == Some("--sni")).then(|| {

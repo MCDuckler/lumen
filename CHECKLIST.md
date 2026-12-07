@@ -129,3 +129,4 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Control Center sliders, the Wi-Fi panel and dock magnification run at the panel's 240 Hz: `grep 'draw lumen-' out/tty-run.log` shows ~240 fps while dragging/hovering.
 - [ ] Dock: stays centred while magnifying (no sliding left/right), no jump when the pointer first enters.
 - [ ] Control Center: tile → detail panel morph is smooth (Wi-Fi, Bluetooth, Sound).
+- [ ] Menus (dock right-click, menu bar, tray) open at once, fade in, no lag; a click outside closes them.
