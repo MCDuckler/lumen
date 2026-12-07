@@ -30,7 +30,9 @@ const LABEL_H: f32 = 26.0;
 const MAG: f32 = 1.55;
 const MAG_R: f32 = 2.6 * ICON;
 /// Spare width each side of the slab for magnified icons.
-const SIDE: f32 = ICON * (MAG - 1.0) * 1.1;
+/// Room on each side for the swell: the most a cosine bump of radius MAG_R adds, all to one
+/// side (pointer at an end), so the surface never has to resize while magnifying.
+const SIDE: f32 = (MAG - 1.0) * MAG_R * 1.05;
 
 /// An icon place in the dock. Apps that quit stay a moment as `leaving` while they shrink away.
 #[derive(Clone)]
@@ -61,6 +63,9 @@ struct Dock {
     geo: Geo,
     /// The pointer's x over the dock, for magnification.
     pointer: Option<f32>,
+    born: std::time::Instant,
+    /// Where it last was: the swell shrinks back around it after the pointer leaves.
+    last_pointer: Option<f32>,
     magnify: bool,
     hover: Option<usize>,
     /// The last app hovered, so its label can fade out.
@@ -178,7 +183,9 @@ impl Dock {
     }
 
     fn surface_w(&self, shell: &ShellModel) -> f32 {
-        let rest = Self::rest_width(&self.items(shell)).max(self.geo.slab_w);
+        // The rest width only: growing with the swell resized the surface (a configure round
+        // trip, the whole dock re-centred by 16 px) while the pointer came in: a visible jump.
+        let rest = Self::rest_width(&self.items(shell));
         // Whole steps of 32 so the surface doesn't resize every frame of an animation.
         ((rest + 2.0 * SIDE) / 32.0).ceil() * 32.0
     }
@@ -205,6 +212,21 @@ impl Widget for Dock {
         if std::env::var_os("LUMEN_DOCK_WIGGLE").is_some() {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f32() % 1000.0;
             self.pointer = Some(sw as f32 / 2.0 + self.geo.slab_w * 0.5 * (t * 1.5).sin());
+        }
+        // Tests: LUMEN_DOCK_ENTER=F parks the pointer at F (0..1) of the rest dock from 2 s to
+        // 3.5 s after start, and logs where the icon under it is drawn each frame.
+        if let Some(f) = std::env::var("LUMEN_DOCK_ENTER").ok().and_then(|v| v.parse::<f32>().ok()) {
+            let t = self.born.elapsed().as_secs_f32();
+            let rest = Self::rest_width(&self.items(shell));
+            self.pointer = (2.0..3.5).contains(&t).then(|| (sw as f32 - rest) / 2.0 + rest * f);
+            if self.pointer.is_some() {
+                self.last_pointer = self.pointer;
+            }
+            if let Some(p) = self.pointer.or(self.last_pointer) {
+                if let Some(&(_, x, w)) = self.geo.icons.iter().min_by(|a, b| ((a.1 + a.2 / 2.0) - p).abs().total_cmp(&((b.1 + b.2 / 2.0) - p).abs())) {
+                    eprintln!("dock enter t={t:.3} ptr={p:.1} icon_centre={:.2} slab={:.2}+{:.2} sw={sw}", x + w / 2.0, self.geo.slab_x, self.geo.slab_w);
+                }
+            }
         }
         self.springs.frame();
         self.reconcile(shell);
@@ -260,9 +282,40 @@ impl Widget for Dock {
         let widths: Vec<f32> = slots.iter().enumerate().map(|(i, _)| (ICON * scales[i] + GAP) * present[i]).collect();
         let slab_w = 2.0 * PAD + widths.iter().sum::<f32>() - GAP * present.last().copied().unwrap_or(1.0) + (SEP - GAP) * sep_k;
         let slab_w = slab_w.max(2.0 * PAD);
-        // Swell grows the dock to both sides around the pointer, as macOS's does: keep the
-        // rest-layout point under the pointer where it is.
-        let slab_x = (sw - slab_w) / 2.0;
+        // Swell grows the dock to both sides around the pointer, as macOS's does: the point of
+        // the rest layout under the pointer stays under it (centring instead slid every icon
+        // sideways as the dock grew: the jitter on entering). Blended with centring by how
+        // swollen the dock is, so it settles back centred when the pointer leaves.
+        let centred = (sw - slab_w) / 2.0;
+        let swell = scales.iter().fold(0.0f32, |m, s| m.max(s - 1.0)) / (MAG - 1.0);
+        let slab_x = match self.pointer.or(self.last_pointer).filter(|_| self.magnify && slots.len() == rest_centres.len()) {
+            Some(p) if swell > 0.0 => {
+                // Where p sits in the rest layout (slot + fraction), and where that point is
+                // in the swollen layout measured from the slab's left edge.
+                let mut rx = rest_x0;
+                let mut ax = PAD;
+                let mut mapped = None;
+                for (i, pr) in present.iter().enumerate() {
+                    if Some(i) == first_unpinned && i > 0 {
+                        rx += (SEP - GAP) * sep_k;
+                        ax += (SEP - GAP) * sep_k;
+                    }
+                    let rw = (ICON + GAP) * pr;
+                    if p < rx + rw || i + 1 == present.len() {
+                        let f = if rw > 0.0 { (p - rx) / rw } else { 0.0 };
+                        mapped = Some(ax + f * widths[i]);
+                        break;
+                    }
+                    rx += rw;
+                    ax += widths[i];
+                }
+                let anchored = mapped.map(|m| p - m).unwrap_or(centred);
+                // Never past the surface's edges.
+                let anchored = anchored.clamp(1.0, (sw - slab_w - 1.0).max(1.0));
+                centred + (anchored - centred) * swell.clamp(0.0, 1.0)
+            }
+            _ => centred,
+        };
         let mut geo = Geo { icons: Vec::new(), slab_x, slab_w };
         let moving = self.springs.moving() || !self.bouncing.is_empty() || std::env::var_os("LUMEN_DOCK_WIGGLE").is_some();
         let bottom = TOP + PAD + ICON;
@@ -397,7 +450,7 @@ impl Widget for Dock {
     }
 
     fn animating(&self) -> bool {
-        std::env::var_os("LUMEN_DOCK_WIGGLE").is_some() || !self.bouncing.is_empty() || self.springs.moving() || self.slots.iter().any(|s| s.leaving)
+        std::env::var_os("LUMEN_DOCK_WIGGLE").is_some() || (std::env::var_os("LUMEN_DOCK_ENTER").is_some() && self.born.elapsed().as_secs() < 7) || !self.bouncing.is_empty() || self.springs.moving() || self.slots.iter().any(|s| s.leaving)
     }
 
     fn press(&mut self, x: f64, y: f64, _shell: &ShellModel) -> bool {
@@ -412,6 +465,9 @@ impl Widget for Dock {
         let changed = new != self.hover || ptr != self.pointer;
         self.hover = new;
         self.pointer = ptr;
+        if ptr.is_some() {
+            self.last_pointer = ptr;
+        }
         changed
     }
 
@@ -530,6 +586,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         started: false,
         geo: Geo::default(),
         pointer: None,
+        born: std::time::Instant::now(),
+        last_pointer: None,
         magnify: true,
         hover: None,
         label_app: None,
