@@ -127,5 +127,5 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Opening an app that isn't kept in the dock grows its icon in; quitting it shrinks it away (separator fades with it).
 - [ ] Running dots fade in/out; the name label swells in above the hovered icon and fades.
 - [ ] Control Center sliders, the Wi-Fi panel and dock magnification run at the panel's 240 Hz: `grep 'draw lumen-' out/tty-run.log` shows ~240 fps while dragging/hovering.
-- [ ] Dock: moving onto it, the icon under the pointer stays put while the others swell away (no sideways jitter); leaving shrinks back around the same spot.
+- [ ] Dock: stays centred while magnifying (no sliding left/right), no jump when the pointer first enters.
 - [ ] Control Center: tile → detail panel morph is smooth (Wi-Fi, Bluetooth, Sound).

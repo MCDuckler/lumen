@@ -312,7 +312,7 @@ impl Widget for Dock {
                 let anchored = mapped.map(|m| p - m).unwrap_or(centred);
                 // Never past the surface's edges.
                 let anchored = anchored.clamp(1.0, (sw - slab_w - 1.0).max(1.0));
-                centred + (anchored - centred) * swell.clamp(0.0, 1.0)
+                centred + (anchored - centred) * swell.clamp(0.0, 1.0) * anchor_k()
             }
             _ => centred,
         };
@@ -622,4 +622,11 @@ fn watch_players() -> std::sync::Arc<std::sync::Mutex<(u64, Vec<lumen_shell::mpr
         }
     });
     out
+}
+
+/// How much the swell keeps the point under the pointer in place (1) instead of growing evenly
+/// around the dock's centre (0). Full anchoring slid the whole dock left and right with the
+/// pointer; centred keeps it put. LUMEN_DOCK_ANCHOR overrides (tests).
+fn anchor_k() -> f32 {
+    std::env::var("LUMEN_DOCK_ANCHOR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
 }
