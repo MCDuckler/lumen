@@ -243,6 +243,7 @@ impl Lumen {
             swipe3: None,
             screencopy: {
                 crate::handlers::background_effect::init(&display_handle_x);
+                crate::handlers::background_effect::init_kde(&display_handle_x);
                 crate::handlers::screencopy::Screencopy::new(&display_handle_x)
             },
             settings: crate::settings::Watch { mtime: None, pinned: Default::default(), current: Default::default(), wallpaper_gen: 0 },

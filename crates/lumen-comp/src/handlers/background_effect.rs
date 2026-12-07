@@ -113,3 +113,70 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, WlSurface> for Lumen {
         }
     }
 }
+
+// KDE's blur protocol (org_kde_kwin_blur): Alacritty (`window.blur`), kitty, Konsole and
+// Kvantum-translucent Qt apps ask for blur through it. Same region state as above; a region of
+// None means the whole surface.
+
+use wayland_protocols_plasma::blur::server::{
+    org_kde_kwin_blur::{self, OrgKdeKwinBlur},
+    org_kde_kwin_blur_manager::{self, OrgKdeKwinBlurManager},
+};
+
+/// "The whole surface": clamped to the window when drawn.
+pub const WHOLE: i32 = 1 << 24;
+
+/// A blur object's pending region (applied by its commit, then the surface's).
+pub struct KdeBlur {
+    surface: WlSurface,
+    region: std::sync::Mutex<Option<Vec<(RectangleKind, Rectangle<i32, Logical>)>>>,
+}
+
+pub fn init_kde(dh: &DisplayHandle) {
+    dh.create_global::<Lumen, OrgKdeKwinBlurManager, _>(1, ());
+}
+
+impl GlobalDispatch<OrgKdeKwinBlurManager, ()> for Lumen {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<OrgKdeKwinBlurManager>, _: &(), init: &mut DataInit<'_, Self>) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<OrgKdeKwinBlurManager, ()> for Lumen {
+    fn request(_: &mut Self, _: &Client, _: &OrgKdeKwinBlurManager, request: org_kde_kwin_blur_manager::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
+        match request {
+            org_kde_kwin_blur_manager::Request::Create { id, surface } => {
+                init.init(id, KdeBlur { surface, region: std::sync::Mutex::new(None) });
+            }
+            org_kde_kwin_blur_manager::Request::Unset { surface } => {
+                if surface.is_alive() {
+                    compositor::with_states(&surface, |s| s.cached_state.get::<BlurRegion>().pending().rects.clear());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<OrgKdeKwinBlur, KdeBlur> for Lumen {
+    fn request(_: &mut Self, _: &Client, _: &OrgKdeKwinBlur, request: org_kde_kwin_blur::Request, data: &KdeBlur, _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
+        match request {
+            org_kde_kwin_blur::Request::SetRegion { region } => {
+                *data.region.lock().unwrap() = region.map(|r| compositor::get_region_attributes(&r).rects);
+            }
+            org_kde_kwin_blur::Request::Commit => {
+                if !data.surface.is_alive() {
+                    return;
+                }
+                let rects = data
+                    .region
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| vec![(RectangleKind::Add, Rectangle::new((0, 0).into(), (WHOLE, WHOLE).into()))]);
+                compositor::with_states(&data.surface, |s| s.cached_state.get::<BlurRegion>().pending().rects = rects);
+            }
+            _ => {}
+        }
+    }
+}

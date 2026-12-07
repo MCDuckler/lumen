@@ -996,7 +996,18 @@ fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, P
             let Some(bbox) = rects.iter().copied().reduce(|a, b| a.merge(b)) else {
                 return;
             };
-            let radius = rects.iter().map(|r| (r.loc.x - bbox.loc.x).max(bbox.loc.x + bbox.size.w - r.loc.x - r.size.w)).max().unwrap_or(0);
+            let mut radius = rects.iter().map(|r| (r.loc.x - bbox.loc.x).max(bbox.loc.x + bbox.size.w - r.loc.x - r.size.w)).max().unwrap_or(0);
+            // KDE blur's "whole surface": the surface's own size, with our window corners.
+            let mut bbox = bbox;
+            if bbox.size.w >= crate::handlers::background_effect::WHOLE {
+                let size = states
+                    .data_map
+                    .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                    .and_then(|d| d.lock().unwrap().surface_size())
+                    .unwrap_or_default();
+                bbox = Rectangle::new((0, 0).into(), size);
+                radius = WINDOW_RADIUS as i32;
+            }
             let r = Rectangle::<i32, smithay::utils::Logical>::new(bbox.loc + at, bbox.size).to_f64().to_physical(scale);
             let c = centre.to_f64();
             let o = render_loc.to_f64();
