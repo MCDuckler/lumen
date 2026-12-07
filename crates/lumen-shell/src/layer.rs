@@ -263,7 +263,10 @@ pub fn run_with<W: Widget>(
     let spec = widget.spec();
     let surface = compositor.create_surface(&qh);
     let glass = glass_manager.as_ref().map(|m| m.get_glass(&surface, &qh, ()));
-    let layer = layer_shell.create_layer_surface(&qh, surface, spec.layer, Some(spec.namespace), None);
+    // LUMEN_OUTPUT=NAME: on that output (the compositor starts a menu bar per extra display, and
+    // popovers opened from it inherit the variable); otherwise wherever the compositor puts it.
+    let output = std::env::var("LUMEN_OUTPUT").ok().and_then(|n| output_named(&conn, &globals, &n));
+    let layer = layer_shell.create_layer_surface(&qh, surface, spec.layer, Some(spec.namespace), output.as_ref());
     layer.set_anchor(spec.anchor);
     layer.set_margin(spec.margin.0, spec.margin.1, spec.margin.2, spec.margin.3);
     layer.set_exclusive_zone(spec.exclusive_zone);
@@ -347,6 +350,37 @@ pub fn run_with<W: Widget>(
         let _ = conn.flush();
     }
     Ok(())
+}
+
+/// The wl_output called `name` (wl_output v4 name event), bound on a queue of its own: the
+/// lookup runs before the App exists.
+fn output_named(conn: &Connection, globals: &GlobalList, name: &str) -> Option<wl_output::WlOutput> {
+    struct Names(Vec<(wl_output::WlOutput, String)>);
+    impl Dispatch<wl_output::WlOutput, ()> for Names {
+        fn event(state: &mut Self, proxy: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_output::Event::Name { name } = event {
+                state.0.push((proxy.clone(), name));
+            }
+        }
+    }
+    impl Dispatch<wayland_client::protocol::wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for Names {
+        fn event(_: &mut Self, _: &wayland_client::protocol::wl_registry::WlRegistry, _: wayland_client::protocol::wl_registry::Event, _: &wayland_client::globals::GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    }
+    let mut queue = conn.new_event_queue::<Names>();
+    let qh = queue.handle();
+    let registry = globals.registry();
+    for g in globals.contents().clone_list() {
+        if g.interface == "wl_output" && g.version >= 4 {
+            registry.bind::<wl_output::WlOutput, (), Names>(g.name, 4, &qh, ());
+        }
+    }
+    let mut names = Names(Vec::new());
+    queue.roundtrip(&mut names).ok()?;
+    let found = names.0.into_iter().find(|(_, n)| n == name).map(|(o, _)| o);
+    if found.is_none() {
+        eprintln!("LUMEN_OUTPUT={name}: no such output, using the default");
+    }
+    found
 }
 
 fn bind<I, W>(globals: &GlobalList, qh: &QueueHandle<App<W>>) -> Option<I>

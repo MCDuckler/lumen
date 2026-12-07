@@ -348,6 +348,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spawn_all = move |display: Option<u32>| {
         let mut kept: Vec<(String, Option<std::process::Child>)> =
             keep_alive.iter().map(|cmd| (cmd.clone(), launch(cmd, display))).collect();
+        // A menu bar on every display (as macOS): the first output gets the kept one, every other
+        // output its own, started and stopped with the output.
+        let panel = keep_alive.iter().find(|c| c.ends_with("lumen-panel")).cloned();
+        let mut extras: Vec<(String, Option<std::process::Child>, std::time::Instant)> = Vec::new();
+        if let Some(panel) = panel {
+            let launch = launch.clone();
+            let timer = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500));
+            let r = handle.insert_source(timer, move |_, _, data| {
+                let names: Vec<String> = data.state.space.outputs().skip(1).map(|o| o.name()).collect();
+                extras.retain_mut(|(name, child, at)| {
+                    if !names.contains(name) {
+                        if let Some(c) = child.as_mut() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        tracing::info!("menu bar on {name} stopped (output gone)");
+                        return false;
+                    }
+                    // Crashed: back at most every 2 s.
+                    if at.elapsed().as_secs() >= 2 && child.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None))) {
+                        *at = std::time::Instant::now();
+                        *child = launch(&format!("LUMEN_OUTPUT='{name}' {panel}"), display);
+                    }
+                    true
+                });
+                for name in names {
+                    if !extras.iter().any(|(n, _, _)| *n == name) {
+                        tracing::info!("menu bar on {name}");
+                        let child = launch(&format!("LUMEN_OUTPUT='{name}' {panel}"), display);
+                        extras.push((name, child, std::time::Instant::now()));
+                    }
+                }
+                smithay::reexports::calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(500))
+            });
+            if let Err(e) = r {
+                tracing::warn!("menu bars per display: {e}");
+            }
+        }
         for cmd in &spawn {
             launch(cmd, display);
         }

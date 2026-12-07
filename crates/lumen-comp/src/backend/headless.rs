@@ -61,6 +61,14 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
     let exit_after = opts.exit_after;
     let profile = std::env::var_os("LUMEN_PROFILE").is_some();
     let mut frame_times: Vec<f64> = Vec::new();
+    // Tests: LUMEN_TEST_OUTPUT2=ADD:SHOT:REMOVE:PATH plugs a second display (same size, right of
+    // the first) in at ADD s, saves it to PATH at SHOT s, unplugs it at REMOVE s.
+    let out2: Option<(f64, f64, f64, PathBuf)> = std::env::var("LUMEN_TEST_OUTPUT2").ok().and_then(|v| {
+        let mut p = v.splitn(4, ':');
+        Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?, PathBuf::from(p.next()?)))
+    });
+    let mut second: Option<(Output, GlesRenderbuffer, smithay::reexports::wayland_server::backend::GlobalId, Pipeline)> = None;
+    let mut out2_state = 0u8;
 
     event_loop
         .handle()
@@ -95,6 +103,50 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     tracing::info!("frame ms: median {:.2}, p95 {:.2}, max {:.2}", v[60], v[114], v[119]);
                 }
             }
+            if let Some((add, shot, remove, path)) = &out2 {
+                if out2_state == 0 && t >= *add {
+                    out2_state = 1;
+                    let o = Output::new(
+                        "HEADLESS-2".to_string(),
+                        PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Lumen".into(), model: "Headless 2".into() },
+                    );
+                    let g = o.create_global::<Lumen>(&data.display_handle);
+                    let x = output.current_mode().map(|m| m.size.w).unwrap_or(w);
+                    let x = (x as f64 / output.current_scale().fractional_scale()).round() as i32;
+                    o.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(opts.scale)), Some((x, 0).into()));
+                    o.set_preferred(mode);
+                    state.space.map_output(&o, (x, 0));
+                    tracing::info!("test: plugged HEADLESS-2 in at x={x}");
+                    if let Ok(t2) = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into()) {
+                        second = Some((o, t2, g, Pipeline::default()));
+                    }
+                }
+                if let Some((o, t2, _, pipe2)) = second.as_mut() {
+                    {
+                        let mut fb = renderer.bind(t2).unwrap();
+                        if let Err(e) = pipe2.render_output(&mut renderer, &mut fb, state, o, false) {
+                            tracing::error!("render 2: {e}");
+                        }
+                    }
+                    super::post_frame(state, o);
+                    if out2_state == 1 && t >= *shot {
+                        out2_state = 2;
+                        match save(&mut renderer, t2, w, h, path) {
+                            Ok(()) => tracing::info!("saved {}", path.display()),
+                            Err(e) => tracing::error!("shot 2: {e}"),
+                        }
+                    }
+                }
+                if out2_state == 2 && t >= *remove {
+                    out2_state = 3;
+                    if let Some((o, _, g, _)) = second.take() {
+                        state.space.unmap_output(&o);
+                        data.display_handle.remove_global::<Lumen>(g);
+                        tracing::info!("test: unplugged HEADLESS-2");
+                    }
+                }
+            }
+            let state = &mut data.state;
             while shots.first().is_some_and(|(at, _)| *at <= t) {
                 let (_, path) = shots.remove(0);
                 // `--shot SECS:screenshot` presses Super+Shift+3 (tests the real screenshot path).

@@ -117,5 +117,6 @@ Ctrl+Alt+Backspace quits early. Afterwards `out/tty-run.log` has the details
 - [ ] Lock button locks.
 
 ## Displays (hotplug, refactored startup)
+- [ ] An external monitor gets its own menu bar within a second; Control Center / calendar opened from it appear on that monitor; unplugging removes it (log: `menu bar on … stopped`).
 - [ ] Lumen still starts on the built-in panel (output setup moved into `rescan`).
 - [ ] USB-C/DisplayPort monitor (Intel ports DP-1..4): plug in → it lights up to the right of the panel, windows can move there; unplug → its windows come back. (HDMI is on the NVIDIA GPU: not yet.)
