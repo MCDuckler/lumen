@@ -104,6 +104,7 @@ impl XwmHandler for Lumen {
         if window.set_mapped(true).is_err() {
             return;
         }
+        tracing::info!("x11 map {:#x} {:?} {:?}", window.window_id(), window.class(), window.geometry());
         let elem = Window::new_x11_window(window.clone());
         let asked = window.geometry();
         let size = asked.size;
@@ -150,6 +151,9 @@ impl XwmHandler for Lumen {
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let state = self;
+        if !window.is_override_redirect() {
+            tracing::info!("x11 unmap {:#x} {:?}", window.window_id(), window.class());
+        }
         let surface = window.wl_surface();
         let focused = surface.as_ref().is_some_and(|s| state.focused_surface().as_ref() == Some(s));
         if let Some(elem) = find(state, &window) {
@@ -244,7 +248,13 @@ impl XwmHandler for Lumen {
 
     /// `_NET_ACTIVE_WINDOW` from the app itself (a running PhotoCraft handed a file by a terminal
     /// link) or a pager: bring it back from the dock if minimised, raise it and focus it.
-    fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, _source: u32) {
+    fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, source: u32) {
+        tracing::info!(
+            "x11 activate {:#x} {:?} source {source}, known {}",
+            window.window_id(),
+            window.class(),
+            find(self, &window).is_some()
+        );
         if let Some(s) = window.wl_surface() {
             self.unminimize(&s);
         }

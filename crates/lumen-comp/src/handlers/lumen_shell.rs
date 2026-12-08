@@ -435,6 +435,9 @@ impl Lumen {
         let window: Option<Window> = self.window_for(&surface);
         if let Some(window) = window {
             self.focus_window(&window);
+        } else {
+            let app = self.shell.toplevels.iter().find(|t| t.id == id).map(|t| t.app_id.clone());
+            tracing::warn!("activate toplevel {id} {app:?}: listed but no window in the space");
         }
     }
 }
