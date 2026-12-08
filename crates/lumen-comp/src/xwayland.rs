@@ -236,6 +236,23 @@ impl XwmHandler for Lumen {
         }
     }
 
+    fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(s) = window.wl_surface() {
+            self.unminimize(&s);
+        }
+    }
+
+    /// `_NET_ACTIVE_WINDOW` from the app itself (a running PhotoCraft handed a file by a terminal
+    /// link) or a pager: bring it back from the dock if minimised, raise it and focus it.
+    fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, _source: u32) {
+        if let Some(s) = window.wl_surface() {
+            self.unminimize(&s);
+        }
+        if let Some(elem) = find(self, &window) {
+            self.focus_window(&elem);
+        }
+    }
+
     fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edges: X11ResizeEdge) {
         let state = self;
         let pointer = state.seat.get_pointer().unwrap();
@@ -369,6 +386,12 @@ impl XwmHandler for CalloopData {
     }
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         XwmHandler::minimize_request(&mut self.state, _xwm, window)
+    }
+    fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        XwmHandler::unminimize_request(&mut self.state, _xwm, window)
+    }
+    fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, source: u32) {
+        XwmHandler::active_window_request(&mut self.state, _xwm, window, source)
     }
     fn resize_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32, _edges: X11ResizeEdge) {
         XwmHandler::resize_request(&mut self.state, _xwm, _window, _button, _edges)

@@ -354,6 +354,12 @@ pub trait XwmHandler {
     fn unminimize_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
+    /// Window (or a pager) asks to be activated with a `_NET_ACTIVE_WINDOW` client message:
+    /// a running single-instance app that was handed a new file raises itself this way.
+    /// `source` is 1 for applications, 2 for pagers and taskbars, 0 for old clients.
+    fn active_window_request(&mut self, xwm: XwmId, window: X11Surface, source: u32) {
+        let _ = (xwm, window, source);
+    }
 
     /// Window requests to be resized.
     ///
@@ -2323,6 +2329,13 @@ where
                             xwm.unpaired_surfaces.insert(serial, xsurface.window_id());
                             guard.wl_surface = None;
                         }
+                    }
+                }
+                x if x == xwm.atoms._NET_ACTIVE_WINDOW => {
+                    let data = msg.data.as_data32();
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                        drop(_guard);
+                        state.active_window_request(xwm_id, surface, data[0]);
                     }
                 }
                 x if x == xwm.atoms.WM_CHANGE_STATE => {
