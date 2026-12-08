@@ -330,11 +330,10 @@ void main() {
     vec2 p = v_coords * u_size - u_rect.xy;
     vec2 half_size = u_rect.zw * 0.5;
     vec2 q = abs(p - half_size) - (half_size - vec2(u_radius));
-    // Inside a corner square: round it off, with a one-pixel antialiased edge.
-    if (q.x > 0.0 && q.y > 0.0) {
-        float d = length(q) - u_radius;
-        color *= clamp(0.5 - d, 0.0, 1.0);
-    }
+    // Everything outside the frame's rounded rect goes (a client's own shadow margin too), with
+    // a one-pixel antialiased edge.
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - u_radius;
+    color *= clamp(0.5 - d, 0.0, 1.0);
     gl_FragColor = color * alpha;
 }
 "#;
