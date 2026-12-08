@@ -88,6 +88,15 @@ pub struct GlassRect {
     pub h: i32,
     pub radius: u32,
     pub material: Material,
+    /// 0..1; regions fading in or out.
+    pub alpha: f32,
+}
+
+impl GlassRect {
+    /// A fully drawn region.
+    pub fn new(x: i32, y: i32, w: i32, h: i32, radius: u32, material: Material) -> Self {
+        GlassRect { x, y, w, h, radius, material, alpha: 1.0 }
+    }
 }
 
 /// Lets a widget act on the shell.
@@ -541,6 +550,9 @@ impl<W: Widget> App<W> {
             glass.clear();
             for r in self.widget.glass(&self.model, w, h) {
                 glass.add_region(r.x, r.y, r.w, r.h, r.radius, r.material);
+                if r.alpha < 1.0 && glass.version() >= 3 {
+                    glass.set_region_alpha((r.alpha.clamp(0.0, 1.0) * 1000.0).round() as u32);
+                }
             }
         }
         if let Some(shell) = self.shell.as_ref().filter(|s| s.version() >= 2) {

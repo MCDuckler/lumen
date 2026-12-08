@@ -1056,7 +1056,7 @@ impl Widget for Settings {
 
     fn glass(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
         // The sidebar; a little wider than it shows, the page covers the rest.
-        vec![GlassRect { x: 0, y: 0, w: SIDE_W as i32 + 20, h: h as i32, radius: 16, material: Material::Slab }]
+        vec![GlassRect { x: 0, y: 0, w: SIDE_W as i32 + 20, h: h as i32, radius: 16, material: Material::Slab, alpha: 1.0 }]
     }
 
     fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, _w: u32, _h: u32) {

@@ -257,7 +257,7 @@ impl Widget for Notifs {
 
     fn glass(&self, _shell: &ShellModel, _w: u32, _h: u32) -> Vec<GlassRect> {
         (0..self.banners.len())
-            .map(|i| GlassRect { x: 20, y: 6 + (i as f32 * (H + GAP)) as i32, w: W as i32, h: H as i32, radius: 20, material: Material::Slab })
+            .map(|i| GlassRect { x: 20, y: 6 + (i as f32 * (H + GAP)) as i32, w: W as i32, h: H as i32, radius: 20, material: Material::Slab, alpha: 1.0 })
             .collect()
     }
 

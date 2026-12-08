@@ -73,9 +73,17 @@ void main() {
 }
 "#;
 
-/// The glass surface. `tex` is the blurred backdrop, covering the whole output at `u_scale`
-/// texels per output pixel; `v_coords` are absolute texture coordinates, so the bend can sample
-/// outside the region's own rectangle. Everything else is in output pixels.
+/// The glass surface. `tex` is the (lightly or fully) blurred backdrop, covering the whole output
+/// at `u_scale` texels per output pixel; `v_coords` are absolute texture coordinates, so the bend
+/// can sample outside the region's own rectangle. Everything else is in output pixels.
+///
+/// Optics after MacShell's liquidglass.frag (github.com/0-ss/MacShell, MIT, (c) 2026 Rickky):
+/// a convex squircle bezel turned into a surface normal, Snell refraction through it (n = 1.5),
+/// a gentle vertical lens over the whole slab, per-channel dispersion, vibrancy + tint + milky
+/// lift, a top sheen, a specular rim lit from the top left with a back lobe, a meniscus inside
+/// the rim, and the Control Center's "corner light" border (a hairline in a brighter shade of
+/// what is behind, fading out at the top-right and bottom-left corners). One texture read per
+/// colour channel: the blur comes from the shared Kawase chain, not from taps here.
 pub const GLASS: &str = r#"#version 100
 //_DEFINES_
 #if defined(EXTERNAL)
@@ -90,86 +98,135 @@ uniform sampler2D tex;
 uniform float alpha;
 varying vec2 v_coords;
 
-uniform vec2 u_tex_size;     // blurred backdrop, texels
+uniform vec2 u_tex_size;     // backdrop, texels
 uniform float u_scale;       // texels per output pixel
+uniform float u_px;          // output px per logical px (MacShell's numbers are logical px)
 uniform vec4 u_rect;         // glass shape: x, y, w, h (output px)
-uniform float u_radius;      // corner radius (px)
-uniform float u_bevel;       // width of the bending edge band (px)
-uniform float u_refract;     // largest displacement at the rim (px)
-uniform float u_curve;       // how tightly the bend hugs the rim
-uniform float u_dispersion;  // colour split, fraction of the displacement
-uniform vec4 u_tint;         // rgb, amount
-uniform float u_rim;         // rim light strength
-uniform float u_spec;        // bevel highlight strength
-uniform vec2 u_light;        // light direction (towards the light), output px space
-uniform vec3 u_shadow;       // opacity, softness (px), y offset (px)
-uniform float u_line;        // fine inner line opacity (white on dark tints, black on light)
+uniform float u_radius;      // corner radius (output px)
+uniform vec4 u_optics;       // bezel cap (logical px), thickness (logical px), dispersion, magnify
+uniform vec4 u_tint;         // tintMix, dark (0..1, < 0 = from the backdrop), saturation, grain
+uniform vec4 u_light;        // rim, rimTint, flatInner, shadowAmt
+uniform vec4 u_border;       // CornerBorder: rgb (wallpaper colour, already lifted), amount (0 = none)
 
-float sd_round_rect(vec2 p, vec2 b, float r) {
-    vec2 q = abs(p) - b + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+float roundBox(vec2 q, vec2 hs, float r) {
+    vec2 d = abs(q) - (hs - r);
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }
 
-vec3 sample_at(vec2 px) {
+vec3 backdrop(vec2 px) {
     vec2 uv = px * u_scale / u_tex_size;
-    return texture2D(tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+    return texture2D(tex, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+}
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 
 void main() {
-    vec2 px = v_coords * u_tex_size / u_scale;
-    vec2 half_size = u_rect.zw * 0.5;
-    vec2 p = px - (u_rect.xy + half_size);
-    float r = min(u_radius, min(half_size.x, half_size.y));
-    float d = sd_round_rect(p, half_size, r);
+    float S = u_px;
+    // Work in MacShell's logical px.
+    vec2 p = v_coords * u_tex_size / u_scale / S;
+    vec2 hs = u_rect.zw * 0.5 / S;
+    vec2 centre = u_rect.xy / S + hs;
+    vec2 q = p - centre;
+    float r = min(u_radius / S, min(hs.x, hs.y));
+    float sd = roundBox(q, hs, r);
+    float cov = clamp(0.5 - sd * S, 0.0, 1.0);
 
-    // Shadow: a tight contact shade plus a wide soft one, offset down.
-    float sd = sd_round_rect(p - vec2(0.0, u_shadow.z), half_size, r);
-    float wide = 1.0 - smoothstep(-u_shadow.y * 0.25, u_shadow.y, sd);
-    float tight = 1.0 - smoothstep(-2.0, u_shadow.y * 0.2, sd_round_rect(p - vec2(0.0, 1.0), half_size, r));
-    vec4 shadow = vec4(0.0, 0.0, 0.0, u_shadow.x * (0.7 * wide * wide + 0.3 * tight));
-
-    float coverage = clamp(0.5 - d, 0.0, 1.0);
-    if (coverage <= 0.0) {
-        gl_FragColor = shadow * alpha;
+    // Soft drop shadow, visible outside the glass.
+    float sds = roundBox(q - vec2(0.0, 3.0), hs, r);
+    float shadow = 0.30 * u_light.w * (1.0 - smoothstep(-2.0, 9.0, sds));
+    if (cov <= 0.0) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, shadow) * alpha;
         return;
     }
 
-    // Outward normal of the shape, from the distance field.
-    vec2 e = vec2(0.5, 0.0);
-    vec2 n = vec2(
-        sd_round_rect(p + e.xy, half_size, r) - sd_round_rect(p - e.xy, half_size, r),
-        sd_round_rect(p + e.yx, half_size, r) - sd_round_rect(p - e.yx, half_size, r));
-    n = n / max(length(n), 1e-4);
+    float t = max(-sd, 0.0);
+    vec2 d2 = abs(q) - (hs - r);
+    vec2 sg = vec2(q.x >= 0.0 ? 1.0 : -1.0, q.y >= 0.0 ? 1.0 : -1.0);
+    vec2 m = max(d2, 0.0);
+    vec2 g = (length(m) > 1e-4) ? normalize(m) * sg : ((d2.x > d2.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y));
 
-    // Bevel: 1 on the rim, 0 once inside the edge band.
-    float depth = clamp(-d / max(u_bevel, 1.0), 0.0, 1.0);
-    float slope = pow(1.0 - depth, u_curve);
+    // Convex squircle bezel -> surface normal.
+    float bezel = min(u_rect.w / S * 0.36, u_optics.x);
+    float bz = max(bezel, 1.0) * 1.45;
+    float u = clamp(t / bz, 0.0, 1.0);
+    float om = 1.0 - u;
+    float om4 = om * om * om * om;
+    float slope = min((om * om * om) / pow(max(1.0 - om4, 1e-3), 0.75), 7.0);
+    vec3 n = normalize(vec3(g * slope, 1.0));
 
-    // Bend: what sits further inside shows up at the rim (towards the centre).
-    vec2 disp = -n * slope * u_refract;
+    // Refraction: n = 1.5, the ray enters straight down.
+    vec3 rd = refract(vec3(0.0, 0.0, -1.0), n, 1.0 / 1.5);
+    vec2 disp = rd.xy / max(-rd.z, 0.2) * u_optics.y * 1.35;
+
+    // The slab is a gentle vertical lens.
+    vec2 ps = vec2(p.x, q.y * (1.0 - u_optics.w * 1.5) + centre.y);
+    float k = u_optics.z * 0.6;
     vec3 col;
-    col.g = sample_at(px + disp).g;
-    col.r = sample_at(px + disp * (1.0 + u_dispersion)).r;
-    col.b = sample_at(px + disp * (1.0 - u_dispersion)).b;
+    col.r = backdrop((ps + disp * (1.0 + k)) * S).r;
+    col.g = backdrop((ps + disp) * S).g;
+    col.b = backdrop((ps + disp * (1.0 - k)) * S).b;
 
-    col = mix(col, u_tint.rgb, u_tint.a);
+    // Dark or light glass: given, or from the brightness behind (menu bar).
+    float dark = u_tint.y;
+    if (dark < 0.0) {
+        vec3 a = backdrop(vec2(u_rect.x + u_rect.z * 0.2, centre.y * S)) + backdrop(centre * S) + backdrop(vec2(u_rect.x + u_rect.z * 0.8, centre.y * S));
+        dark = step(dot(a / 3.0, vec3(0.2126, 0.7152, 0.0722)), 0.6);
+    }
 
-    // Light: a rim that is brighter where it faces the light, and a soft highlight on the bevel.
-    vec2 l = normalize(u_light);
-    float facing = dot(n, l);
-    float rim = 1.0 - smoothstep(0.0, 1.6, -d);
-    float rim_light = u_rim * rim * (0.35 + 0.65 * max(facing, 0.0) + 0.35 * max(-facing, 0.0));
-    float spec = u_spec * slope * (1.0 - slope) * 4.0 * max(facing, 0.0);
-    col += vec3(rim_light + spec);
+    // Vibrancy, tint, milky lift.
+    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(l), col, u_tint.z);
+    vec3 tintC = mix(vec3(1.0), vec3(0.09, 0.09, 0.10), dark);
+    col = mix(col, tintC, u_tint.x);
+    col += mix(0.055, 0.020, dark);
 
-    // Fine line just inside the rim.
-    float tint_luma = dot(u_tint.rgb, vec3(0.299, 0.587, 0.114));
-    vec3 line_col = tint_luma < 0.5 ? vec3(1.0) : vec3(0.0);
-    float line = 1.0 - smoothstep(0.3, 1.3, -d);
-    col = mix(col, line_col, line * u_line);
+    // Depth: soft top sheen, darker lower inner edge.
+    float ty = clamp((q.y + hs.y) / (2.0 * hs.y), 0.0, 1.0);
+    col += (1.0 - ty) * mix(0.040, 0.030, dark);
+    float innerK = 1.0 - clamp(u_light.z, 0.0, 1.0);
+    col *= 1.0 - 0.12 * exp(-t / 6.0) * clamp(g.y, 0.0, 1.0) * innerK;
+    col *= 1.0 - 0.10 * exp(-t / (bz * 0.45)) * innerK;
 
-    vec4 glass = vec4(clamp(col, 0.0, 1.0), 1.0) * coverage;
-    gl_FragColor = (glass + shadow * (1.0 - glass.a)) * alpha;
+    vec3 rimCol = mix(vec3(0.96, 0.98, 1.0), clamp(col * 1.5 + 0.12, 0.0, 1.0), u_light.y);
+
+    // Specular rim, light from the top left.
+    vec2 L = normalize(vec2(-0.55, -0.83));
+    float facing = dot(g, L);
+    float spec = pow(max(facing, 0.0), 1.6) + 0.55 * pow(max(-facing, 0.0), 2.2);
+    float hair = exp(-t / 1.1);
+    float wide = exp(-t / 5.0);
+    float edgeHi = hair * (0.18 + 0.78 * spec) + wide * 0.10 * (0.30 + spec);
+    edgeHi *= u_light.x * mix(0.85, 1.0, dark);
+    col += edgeHi * rimCol;
+
+    // Meniscus: a soft second highlight inside the rim.
+    float mx = (t - bz * 0.5) / (bz * 0.2 + 1.0);
+    col += exp(-mx * mx) * 0.07 * (0.35 + spec) * u_light.x * rimCol;
+
+    float gn = hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy * 1.7 + 17.0) - 1.0;
+    col += gn * u_tint.w;
+    col = clamp(col, 0.0, 1.0);
+
+    // MacShell's CornerBorder: a 0.8 px line in a brighter shade of the wallpaper's colour, a
+    // bit translucent, fading out towards the top-right and bottom-left corners.
+    if (u_border.a > 0.0) {
+        float lw = 0.8;
+        float dl = abs(sd + lw * 0.5);
+        float line = clamp(lw * 0.5 + 0.5 / S - dl, 0.0, 1.0 / S) * S;
+        float dd = (hs.x + hs.y) * 0.5;
+        float s = clamp((dot(q, vec2(-1.0, 1.0)) + 2.0 * dd) / (4.0 * dd), 0.0, 1.0);
+        float e = min(s, 1.0 - s);
+        float fade = e < 0.12 ? e / 0.12 * 0.25 : (e < 0.32 ? 0.25 + 0.75 * (e - 0.12) / 0.2 : 1.0);
+        vec3 bc = u_border.rgb + (1.0 - u_border.rgb) * mix(0.55, 0.42, dark);
+        col = mix(col, bc, clamp(line * fade * min(1.0, 0.72 * u_border.a), 0.0, 1.0));
+    }
+
+    float a = cov + shadow * (1.0 - cov);
+    gl_FragColor = vec4(col * cov, a) * alpha;
 }
 "#;
 
@@ -190,18 +247,13 @@ impl Programs {
         let glass = [
             UniformName::new("u_tex_size", UniformType::_2f),
             UniformName::new("u_scale", UniformType::_1f),
+            UniformName::new("u_px", UniformType::_1f),
             UniformName::new("u_rect", UniformType::_4f),
             UniformName::new("u_radius", UniformType::_1f),
-            UniformName::new("u_bevel", UniformType::_1f),
-            UniformName::new("u_refract", UniformType::_1f),
-            UniformName::new("u_curve", UniformType::_1f),
-            UniformName::new("u_dispersion", UniformType::_1f),
+            UniformName::new("u_optics", UniformType::_4f),
             UniformName::new("u_tint", UniformType::_4f),
-            UniformName::new("u_rim", UniformType::_1f),
-            UniformName::new("u_spec", UniformType::_1f),
-            UniformName::new("u_light", UniformType::_2f),
-            UniformName::new("u_shadow", UniformType::_3f),
-            UniformName::new("u_line", UniformType::_1f),
+            UniformName::new("u_light", UniformType::_4f),
+            UniformName::new("u_border", UniformType::_4f),
         ];
         let clip = [
             UniformName::new("u_rect", UniformType::_4f),
@@ -298,72 +350,187 @@ void main() {
 }
 "#;
 
-/// How one glass region looks. Lengths are logical px; the renderer scales them.
+/// Which backdrop a material refracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frost {
+    /// MacShell's Control Center / menu bar pre-blur (Gaussian, ~7 px): a quarter-size step.
+    Light,
+    /// The full Kawase frost (popovers, MacShell's 28 px top-bar popover blur).
+    Full,
+}
+
+/// How one glass region looks: MacShell's liquidglass.frag parameters as its components pass
+/// them (lengths in logical px; the renderer scales them).
 #[derive(Debug, Clone, Copy)]
 pub struct Material {
-    pub bevel: f32,
-    pub refract: f32,
-    pub curve: f32,
+    /// Cap on the bezel width (MacShell: min(height * 0.36, 26)).
+    pub bezel: f32,
+    pub thickness: f32,
     pub dispersion: f32,
-    pub tint: [f32; 4],
+    pub magnify: f32,
+    pub tint: f32,
+    /// 1 = dark glass, 0 = light, < 0 = from the brightness behind it.
+    pub dark: f32,
+    pub saturation: f32,
+    pub grain: f32,
     pub rim: f32,
-    pub spec: f32,
-    pub shadow: [f32; 3],
-    pub line: f32,
+    pub rim_tint: f32,
+    pub flat_inner: f32,
+    pub shadow: f32,
+    /// CornerBorder strength (0 = none).
+    pub border: f32,
+    pub frost: Frost,
+}
+
+/// A GGlass slab of MacShell: `thickness` and `strength` as its components pass them.
+const fn gglass(thickness: f32, strength: f32, shadow: f32, flat_inner: f32) -> Material {
+    Material {
+        bezel: 26.0,
+        thickness: thickness * strength * 1.6,
+        dispersion: 0.06 * strength * 1.3,
+        magnify: 0.05 * strength * 1.6,
+        tint: 0.42 * 0.55,
+        dark: 1.0,
+        saturation: 1.25,
+        grain: 0.015 * 0.2,
+        rim: 0.45 * 0.25,
+        rim_tint: 1.0,
+        flat_inner,
+        shadow,
+        border: 1.0,
+        frost: Frost::Light,
+    }
 }
 
 impl Material {
     /// Glass an app window asked for behind itself (GTK backdrop-filter, Lumen's own windows):
-    /// the app draws its own tint, so no tint or shadow here; a shallow lens and a soft rim
-    /// along its edge, like a Tahoe window.
+    /// the app draws its own tint; a shallow lens, no shadow or border.
     pub const WINDOW: Material = Material {
-        bevel: 10.0,
-        refract: 6.0,
-        curve: 2.0,
-        dispersion: 0.06,
-        tint: [0.0, 0.0, 0.0, 0.0],
-        rim: 0.22,
-        spec: 0.08,
-        shadow: [0.0, 1.0, 0.0],
-        line: 0.0,
+        bezel: 10.0,
+        thickness: 3.0,
+        dispersion: 0.05,
+        magnify: 0.0,
+        tint: 0.0,
+        dark: 1.0,
+        saturation: 1.15,
+        grain: 0.0,
+        rim: 0.15,
+        rim_tint: 1.0,
+        flat_inner: 1.0,
+        shadow: 0.0,
+        border: 0.0,
+        frost: Frost::Full,
     };
 
-    /// A floating control or slab (dock, menu): the reference lens, dark tint.
-    pub const SLAB: Material = Material {
-        bevel: 18.0,
-        refract: 14.0,
-        curve: 1.6,
-        dispersion: 0.12,
-        tint: [0.08, 0.08, 0.09, 0.22],
-        rim: 0.30,
-        spec: 0.10,
-        shadow: [0.30, 26.0, 8.0],
-        line: 0.10,
+    /// Popovers and menus (MacShell's top-bar popovers: strength 1.25, no lens, 28 px blur).
+    pub const SLAB: Material = {
+        let mut m = gglass(24.0, 1.25, 0.5, 0.0);
+        m.magnify = 0.0;
+        m.frost = Frost::Full;
+        m
     };
 
-    /// Control glass: nearly clear, a thin bend and rim, a light shadow.
-    pub const CLEAR: Material = Material {
-        bevel: 12.0,
-        refract: 10.0,
-        curve: 1.6,
-        dispersion: 0.12,
-        tint: [0.5, 0.5, 0.52, 0.06],
-        rim: 0.35,
-        spec: 0.12,
-        shadow: [0.18, 14.0, 4.0],
-        line: 0.0,
-    };
+    /// A Control Center tile (CCTile: GGlass thickness 22, no shadow, flat inside).
+    pub const CLEAR: Material = gglass(22.0, 1.0, 0.0, 1.0);
 
-    /// A bar along a screen edge (menu bar): no shadow, a light tint, a shallow bend.
+    /// Small glass buttons and pills (CCBtn / CCPill: thickness 14, strength 0.6).
+    pub const BUTTON: Material = gglass(14.0, 0.6, 0.0, 1.0);
+
+    /// A Control Center page (the Wi-Fi page: thickness 22, shadow 0.45).
+    pub const PANEL: Material = gglass(22.0, 1.0, 0.45, 0.0);
+
+    /// The menu bar strip (LGlass: tint 0.42 * 0.6, thickness 16, strength 0.9, white rim, a
+    /// shadow; dark or light from what is behind).
     pub const BAR: Material = Material {
-        bevel: 10.0,
-        refract: 6.0,
-        curve: 2.0,
-        dispersion: 0.08,
-        tint: [0.06, 0.06, 0.07, 0.12],
-        rim: 0.0,
-        spec: 0.0,
-        shadow: [0.0, 1.0, 0.0],
-        line: 0.0,
+        bezel: 26.0,
+        thickness: 16.0 * 0.9 * 1.6,
+        dispersion: 0.06 * 0.9 * 1.3,
+        magnify: 0.05 * 0.9 * 1.6,
+        tint: 0.42 * 0.6 * 0.55,
+        dark: -1.0,
+        saturation: 1.25,
+        grain: 0.015 * 0.2,
+        rim: 0.45,
+        rim_tint: 0.0,
+        flat_inner: 0.0,
+        shadow: 1.0,
+        border: 0.0,
+        frost: Frost::Light,
     };
+}
+
+/// The wallpaper's most common colour, lifted for a dark panel (MacShell's menuBorderColor:
+/// ImageMagick `-resize 64x64! -colors 8`, the biggest bucket; same hue, saturation held in
+/// 0.28..0.75 unless grey, lightness l / 2 + 0.5 in 0.66..0.86). Packed 0xRRGGBB.
+static BORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x8A9AB5);
+
+pub fn border_colour() -> [f32; 3] {
+    let v = BORDER.load(std::sync::atomic::Ordering::Relaxed);
+    [((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0]
+}
+
+pub fn set_wallpaper_colour(img: &image::RgbaImage) {
+    let small = image::imageops::resize(img, 64, 64, image::imageops::FilterType::Triangle);
+    // 8 levels per channel; the fullest bucket's mean.
+    let mut buckets = std::collections::HashMap::<u32, (u32, [u32; 3])>::new();
+    for p in small.pixels() {
+        let key = ((p[0] as u32 >> 5) << 6) | ((p[1] as u32 >> 5) << 3) | (p[2] as u32 >> 5);
+        let e = buckets.entry(key).or_insert((0, [0; 3]));
+        e.0 += 1;
+        for i in 0..3 {
+            e.1[i] += p[i] as u32;
+        }
+    }
+    let Some((n, sum)) = buckets.values().max_by_key(|b| b.0).copied() else { return };
+    let rgb = [sum[0] as f32 / n as f32 / 255.0, sum[1] as f32 / n as f32 / 255.0, sum[2] as f32 / n as f32 / 255.0];
+    let (h, s, l) = rgb_to_hsl(rgb);
+    let s2 = if s < 0.06 { s } else { s.clamp(0.28, 0.75) };
+    let l2 = (l * 0.5 + 0.5).clamp(0.66, 0.86);
+    let c = hsl_to_rgb(h, s2, l2);
+    let v = ((c[0] * 255.0).round() as u32) << 16 | ((c[1] * 255.0).round() as u32) << 8 | (c[2] * 255.0).round() as u32;
+    BORDER.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn rgb_to_hsl(c: [f32; 3]) -> (f32, f32, f32) {
+    let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let l = (mx + mn) / 2.0;
+    if mx - mn < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let d = mx - mn;
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == c[0] {
+        (c[1] - c[2]) / d + if c[1] < c[2] { 6.0 } else { 0.0 }
+    } else if mx == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
+    if s <= 0.0 {
+        return [l; 3];
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let f = |mut t: f32| {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
 }

@@ -265,7 +265,7 @@ impl Widget for Panel {
     }
 
     fn glass(&self, _: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
-        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 0, material: Material::Bar }]
+        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 0, material: Material::Bar, alpha: 1.0 }]
     }
 
     fn click(&mut self, x: f64, _y: f64, _shell: &ShellModel, _ctl: &Ctl) {

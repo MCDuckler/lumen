@@ -244,7 +244,7 @@ impl Widget for Share {
     }
 
     fn glass(&self, _shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
-        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 26, material: Material::Slab }]
+        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 26, material: Material::Slab, alpha: 1.0 }]
     }
 
     fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, _w: u32, _h: u32) {

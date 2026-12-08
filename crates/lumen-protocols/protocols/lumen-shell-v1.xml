@@ -4,7 +4,7 @@
     Copyright 2026 the Lumen authors. MIT license.
   </copyright>
 
-  <interface name="lumen_glass_manager_v1" version="2">
+  <interface name="lumen_glass_manager_v1" version="3">
     <description summary="Liquid Glass behind client surfaces">
       Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
       compositor draws the glass from the live scene behind the surface; the client draws only
@@ -26,7 +26,7 @@
     </enum>
   </interface>
 
-  <interface name="lumen_glass_v1" version="2">
+  <interface name="lumen_glass_v1" version="3">
     <description summary="glass regions of one surface">
       Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
       surface-local, in logical pixels.
@@ -40,6 +40,8 @@
       <entry name="slab" value="0" summary="floating glass: dock, menu, popover; bent rim, shadow"/>
       <entry name="bar" value="1" summary="glass along a screen edge: menu bar; shallow, no shadow"/>
       <entry name="clear" value="2" summary="barely tinted control glass"/>
+      <entry name="button" value="3" summary="small round glass button or pill" since="3"/>
+      <entry name="panel" value="4" summary="a page over controls: control glass with a shadow" since="3"/>
     </enum>
 
     <request name="clear">
@@ -53,6 +55,15 @@
       <arg name="height" type="int"/>
       <arg name="radius" type="uint" summary="corner radius, logical px"/>
       <arg name="material" type="uint" enum="material"/>
+    </request>
+
+    <request name="set_region_alpha" since="3">
+      <description summary="fade the last added region">
+        Opacity of the region added last (glass and shadow together), for regions that fade in
+        or out. 0 = invisible (still measured for the backdrop event), 1000 = fully drawn, the
+        default.
+      </description>
+      <arg name="alpha" type="uint" summary="0..1000"/>
     </request>
 
     <event name="backdrop" since="2">

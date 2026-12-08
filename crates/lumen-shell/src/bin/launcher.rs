@@ -320,7 +320,7 @@ impl Widget for Launcher {
         if w < 2.0 || h < 2.0 {
             return Vec::new();
         }
-        vec![GlassRect { x: x.round() as i32, y: y.round() as i32, w: w.round() as i32, h: h.round() as i32, radius: r.round() as u32, material: Material::Slab }]
+        vec![GlassRect { x: x.round() as i32, y: y.round() as i32, w: w.round() as i32, h: h.round() as i32, radius: r.round() as u32, material: Material::Slab, alpha: 1.0 }]
     }
 
     fn input(&self, _shell: &ShellModel, _w: u32, _h: u32) -> Option<Vec<(i32, i32, i32, i32)>> {

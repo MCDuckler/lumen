@@ -417,15 +417,9 @@ impl Control {
                 None => {
                     // The grid steps back (faded as its tiles were copied in); the module's
                     // platter grows over it.
-                    // The dark platter and liquid_button's white face are both flat colours: one
-                    // fill of the two composited, then the rim.
-                    let a1 = 0.55 * m.clamp(0.0, 1.0);
-                    let a2 = 0.10;
-                    let out_a = a2 + a1 * (1.0 - a2);
-                    let mixc = |c1: f32, c2: f32| if out_a > 0.0 { (c2 * a2 + c1 * a1 * (1.0 - a2)) / out_a } else { 0.0 };
-                    let r = 20.0 + 4.0 * m;
-                    c.rounded_rect(x, y, w, hh, r, [mixc(0.16, 1.0), mixc(0.16, 1.0), mixc(0.19, 1.0), out_a]);
-                    c.glass_rim(x, y, w, hh, r, 0.5);
+                    // The page is the compositor's glass panel alone (MacShell's GGlass page: its
+                    // rim and border come with the glass), nothing drawn over it.
+                    let _ = (x, y, w, hh);
                     if a > 0.01 && !morphing {
                         draw_header(self, c);
                     }

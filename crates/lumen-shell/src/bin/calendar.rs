@@ -121,9 +121,9 @@ impl Widget for Calendar {
 
     fn glass(&self, _shell: &ShellModel, w: u32, _h: u32) -> Vec<GlassRect> {
         // The month on one slab, each notification on its own, as in macOS's Notification Center.
-        let mut v = vec![GlassRect { x: 0, y: 0, w: w as i32, h: self.month_h() as i32, radius: 26, material: Material::Slab }];
+        let mut v = vec![GlassRect { x: 0, y: 0, w: w as i32, h: self.month_h() as i32, radius: 26, material: Material::Slab, alpha: 1.0 }];
         for i in 0..self.cards() {
-            v.push(GlassRect { x: 0, y: self.card_y(i) as i32, w: w as i32, h: CARD as i32, radius: 20, material: Material::Slab });
+            v.push(GlassRect { x: 0, y: self.card_y(i) as i32, w: w as i32, h: CARD as i32, radius: 20, material: Material::Slab, alpha: 1.0 });
         }
         v
     }

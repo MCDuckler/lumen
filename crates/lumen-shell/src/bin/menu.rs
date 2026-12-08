@@ -374,11 +374,11 @@ impl Widget for Menu {
         let mut out = Vec::new();
         // The open title is lifted on a small glass pill, the menu hangs under it.
         if let Some((_, _, tx, tw)) = self.titles.get(self.open).filter(|_| self.dock.is_none() && self.tray.is_none()) {
-            out.push(GlassRect { x: (tx - 9.0).round() as i32, y: 4, w: (tw + 18.0).round() as i32, h: HEIGHT as i32 - 8, radius: 8, material: Material::Clear });
+            out.push(GlassRect { x: (tx - 9.0).round() as i32, y: 4, w: (tw + 18.0).round() as i32, h: HEIGHT as i32 - 8, radius: 8, material: Material::Clear, alpha: 1.0 });
         }
         let (x, y, w, h) = self.panel;
         if w > 1.0 && h > 1.0 {
-            out.push(GlassRect { x: x.round() as i32, y: y.round() as i32, w: w.round() as i32, h: h.round() as i32, radius: RADIUS as u32, material: Material::Slab });
+            out.push(GlassRect { x: x.round() as i32, y: y.round() as i32, w: w.round() as i32, h: h.round() as i32, radius: RADIUS as u32, material: Material::Slab, alpha: 1.0 });
         }
         out
     }

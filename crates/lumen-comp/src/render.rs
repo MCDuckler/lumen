@@ -65,6 +65,8 @@ pub struct Pipeline {
     backdrop: Option<GlesTexture>,
     down: Vec<GlesTexture>,
     up: Vec<GlesTexture>,
+    /// Two Kawase steps down and one up (half size): MacShell's light ~7 px control blur.
+    light: Option<GlesTexture>,
     wallpaper: Option<GlesTexture>,
     wallpaper_failed: bool,
     wallpaper_gen: u64,
@@ -143,6 +145,7 @@ impl Pipeline {
         for i in (1..passes).rev() {
             self.up.push(make(renderer, size.w >> i, size.h >> i)?);
         }
+        self.light = Some(make(renderer, size.w >> 1, size.h >> 1)?);
         if self.size != size {
             self.wallpaper = None;
             self.blur_key = None;
@@ -181,6 +184,7 @@ impl Pipeline {
             // Crop and scale to the output once: sampling a huge texture every frame costs real
             // GPU time at 240 Hz.
             let img = cover_resize(img, self.size.w.max(1) as u32, self.size.h.max(1) as u32);
+            crate::glass::set_wallpaper_colour(&img);
             // The lock screen draws the same picture.
             if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("lumen")) {
                 let copy = img.clone();
@@ -290,6 +294,17 @@ impl Pipeline {
         let mut above = layers_where(renderer, output, scale, Layer::Top, |l| crate::state::layer_shown(l, shown));
         above.extend(layers(renderer, output, scale, &[Layer::Overlay]));
         let mut regions = glass_regions(state, output, scale);
+        {
+            // Popovers springing open keep frames coming; ids of gone surfaces are dropped.
+            use smithay::reexports::wayland_server::Resource;
+            let map = layer_map_for_output(output);
+            let alive: Vec<_> = map.layers().map(|l| l.wl_surface().id()).collect();
+            if map.layers().any(|l| pop_anim(l).is_some()) {
+                state.animating.set(true);
+            }
+            drop(map);
+            pop_forget_dead(&alive);
+        }
         if fullscreen {
             // Glass of hidden surfaces goes too: keep the half of the screen that is shown.
             let half = size.h as f64 / 2.0;
@@ -549,6 +564,12 @@ impl Pipeline {
                 // A single down pass is already at 1/2.
                 src = self.down[0].clone();
             }
+            // The light blur (controls, menu bar): one more up step from the quarter-size level.
+            if !fresh && self.down.len() >= 2 {
+                if let Some(light) = self.light.as_mut() {
+                    pass(renderer, &self.down[1], light, &programs.up, 3.0, &areas, size)?;
+                }
+            }
             Some(src)
         };
 
@@ -568,8 +589,11 @@ impl Pipeline {
             frame.render_texture_from_to(&backdrop, src, full, &[Rectangle::from_size(size)], &[], Transform::Normal, 1.0, None, &[])?;
         }
         if let Some(blurred) = &blurred {
+            // Controls and the menu bar read a light (~7 px) blur, popovers the full frost.
+            let light = if self.down.len() >= 2 { self.light.clone() } else { None }.or_else(|| self.down.first().cloned()).unwrap_or_else(|| blurred.clone());
             for region in &regions {
-                draw_glass(&mut frame, blurred, &programs.glass, region, size, scale)?;
+                let tex = if region.material.frost == crate::glass::Frost::Light { &light } else { blurred };
+                draw_glass(&mut frame, tex, &programs.glass, region, size, scale)?;
             }
         }
         draw_elements(&mut frame, &above, scale)?;
@@ -798,7 +822,8 @@ fn draw_glass_alpha(
 ) -> Result<(), GlesError> {
     let m = &region.material;
     let s = scale as f32;
-    let pad = ((m.shadow[1] + m.shadow[2].abs()) * s).ceil() as f64 + 2.0;
+    // MacShell's shadow reaches 3 + 9 px below and 9 px around.
+    let pad = if m.shadow > 0.0 { (13.0 * s).ceil() as f64 + 2.0 } else { 2.0 };
     let r = region.rect;
     let x0 = (r.loc.x - pad).floor().max(0.0);
     let y0 = (r.loc.y - pad).floor().max(0.0);
@@ -825,16 +850,11 @@ fn draw_glass_alpha(
             Uniform::new("u_scale", k as f32),
             Uniform::new("u_rect", [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]),
             Uniform::new("u_radius", region.radius as f32),
-            Uniform::new("u_bevel", m.bevel * s),
-            Uniform::new("u_refract", m.refract * s),
-            Uniform::new("u_curve", m.curve),
-            Uniform::new("u_dispersion", m.dispersion),
-            Uniform::new("u_tint", m.tint),
-            Uniform::new("u_rim", m.rim),
-            Uniform::new("u_spec", m.spec),
-            Uniform::new("u_light", [-0.45f32, -1.0]),
-            Uniform::new("u_shadow", [m.shadow[0], m.shadow[1] * s, m.shadow[2] * s]),
-            Uniform::new("u_line", m.line),
+            Uniform::new("u_px", s),
+            Uniform::new("u_optics", [m.bezel, m.thickness, m.dispersion, m.magnify]),
+            Uniform::new("u_tint", [m.tint, m.dark, m.saturation, m.grain]),
+            Uniform::new("u_light", [m.rim, m.rim_tint, m.flat_inner, m.shadow]),
+            Uniform::new("u_border", { let c = crate::glass::border_colour(); [c[0], c[1], c[2], m.border] }),
         ],
     )
 }
@@ -931,13 +951,69 @@ fn layers(renderer: &mut GlesRenderer, output: &Output, scale: f64, which: &[Lay
             let Some(geo) = map.layer_geometry(&surface) else {
                 continue;
             };
-            let loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale);
-            let mut elems: Vec<Elem> = surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
+            let mut elems: Vec<Elem> = layer_elems(renderer, &surface, geo, scale);
             elems.reverse();
             out.extend(elems);
         }
     }
     out
+}
+
+
+/// Popovers that spring open (MacShell's Control Center): the surface grows out of its anchored
+/// top-right corner from 94 % with a little overshoot (ease-out-back, 1.5) and fades in, 520 ms.
+/// Done here on the GPU, so the client draws no extra frames for it.
+const POP_NAMESPACES: &[&str] = &["lumen-control", "lumen-calendar"];
+const POP_SECS: f64 = 0.52;
+
+thread_local! {
+    static POP_START: std::cell::RefCell<std::collections::HashMap<smithay::reexports::wayland_server::backend::ObjectId, std::time::Instant>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// (scale, alpha) of a popping surface, None once it has settled (or for other surfaces).
+fn pop_anim(surface: &LayerSurface) -> Option<(f64, f32)> {
+    use smithay::reexports::wayland_server::Resource;
+    if !POP_NAMESPACES.contains(&surface.namespace()) {
+        return None;
+    }
+    let id = surface.wl_surface().id();
+    let slow = std::env::var("LUMEN_ANIM_SLOW").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0).max(0.01);
+    // The clock starts with the first buffer.
+    let has_buffer = smithay::backend::renderer::utils::with_renderer_surface_state(surface.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
+    if !has_buffer {
+        return Some((0.94, 0.0));
+    }
+    let t = POP_START.with(|m| {
+        let mut m = m.borrow_mut();
+        let start = *m.entry(id).or_insert_with(std::time::Instant::now);
+        start.elapsed().as_secs_f64() / (POP_SECS * slow)
+    });
+    if t >= 1.0 {
+        return None;
+    }
+    let s = 1.5;
+    let u = t - 1.0;
+    let e = 1.0 + (s + 1.0) * u * u * u + s * u * u;
+    Some((0.94 + 0.06 * e, (e * 2.2).clamp(0.0, 1.0) as f32))
+}
+
+/// Forget surfaces that are gone (their ids may be reused).
+fn pop_forget_dead(alive: &[smithay::reexports::wayland_server::backend::ObjectId]) {
+    POP_START.with(|m| m.borrow_mut().retain(|k, _| alive.contains(k)));
+}
+
+/// Elements of one layer surface at `loc`, scaled about its top-right corner while it pops in.
+fn layer_elems(renderer: &mut GlesRenderer, surface: &LayerSurface, geo: Rectangle<i32, smithay::utils::Logical>, scale: f64) -> Vec<Elem> {
+    let loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale);
+    match pop_anim(surface) {
+        Some((k, a)) => {
+            let w = geo.size.w as f64 * scale;
+            let loc2: Point<i32, Physical> = Point::from(((loc.x as f64 + w * (1.0 - k)).round() as i32, loc.y));
+            surface.render_elements(renderer, loc2, Scale::from(scale * k), a)
+        }
+        None => surface.render_elements(renderer, loc, Scale::from(scale), 1.0),
+    }
 }
 
 /// The surfaces of one layer that pass `keep`, bottom first.
@@ -949,8 +1025,7 @@ fn layers_where(renderer: &mut GlesRenderer, output: &Output, scale: f64, layer:
         let Some(geo) = map.layer_geometry(&surface) else {
             continue;
         };
-        let loc: Point<i32, Physical> = geo.loc.to_physical_precise_round(scale);
-        let mut elems: Vec<Elem> = surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
+        let mut elems: Vec<Elem> = layer_elems(renderer, &surface, geo, scale);
         elems.reverse();
         out.extend(elems);
     }
@@ -1400,13 +1475,27 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
             let anchor = surface.cached_state().anchor;
             has_bar |= anchor.contains(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
             has_dock |= anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::LEFT | Anchor::RIGHT);
+            let pop = pop_anim(surface);
             for r in regions {
-                let rect = Rectangle::<f64, smithay::utils::Logical>::new(
+                let mut rect = Rectangle::<f64, smithay::utils::Logical>::new(
                     ((geo.loc.x + r.x) as f64, (geo.loc.y + r.y) as f64).into(),
                     (r.w as f64, r.h as f64).into(),
                 )
                 .to_physical(scale);
-                out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: 1.0 });
+                let mut r = r;
+                if let Some((k, a)) = pop {
+                    // About the surface's top-right corner, as its content.
+                    let (ox, oy) = ((geo.loc.x + geo.size.w) as f64 * scale, geo.loc.y as f64 * scale);
+                    rect = Rectangle::new(
+                        (ox + (rect.loc.x - ox) * k, oy + (rect.loc.y - oy) * k).into(),
+                        (rect.size.w * k, rect.size.h * k).into(),
+                    );
+                    r.radius = (r.radius as f64 * k).round() as u32;
+                    r.alpha *= a;
+                }
+                if r.alpha > 0.0 {
+                    out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: r.alpha });
+                }
             }
         }
     }

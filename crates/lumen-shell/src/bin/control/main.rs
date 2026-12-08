@@ -16,11 +16,25 @@ use smithay_client_toolkit::{
     shell::wlr_layer::{Anchor, Layer},
 };
 
-pub(crate) const W: f32 = 340.0;
-pub(crate) const PAD: f32 = 12.0;
-const TILE_H: f32 = 64.0;
-const SLIDER_H: f32 = 72.0;
-pub(crate) const GAP: f32 = 10.0;
+// MacShell's Control Center (github.com/0-ss/MacShell, MIT): no panel behind it, every tile is its
+// own piece of Liquid Glass on a 4-column grid of 66 px cells, 6 px apart (10 around sliders).
+pub(crate) const W: f32 = 300.0;
+pub(crate) const PAD: f32 = 0.0;
+const CELL_H: f32 = 66.0;
+pub(crate) const GAP: f32 = 6.0;
+const SLIDER_GAP: f32 = 10.0;
+const COL_W: f32 = (W - 3.0 * GAP) / 4.0;
+/// Tile corners (MacShell: buttons 34, the slider tiles 26, a page 26).
+const TILE_R: f32 = 34.0;
+const SLIDER_R: f32 = 26.0;
+pub(crate) const PAGE_R: f32 = 26.0;
+/// The pill row under the grid ("Edit Controls" in MacShell): 10 px below, 28 tall.
+const PILL_H: f32 = 28.0;
+/// macOS blue (#0A84FF): glyphs of controls that are on.
+const ACCENT: [f32; 4] = [0.039, 0.518, 1.0, 1.0];
+fn mix4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
 
 pub(crate) fn sh(cmd: &str) -> String {
     std::process::Command::new("sh")
@@ -337,9 +351,30 @@ impl Glyph {
                 c.circle(x, y, 1.9, col);
             }
             Glyph::Moon => {
-                c.circle(x, y, 8.0, col);
-                let bg = if col[0] > 0.95 && col[3] > 0.95 { [0.0, 0.48, 1.0, 1.0] } else { [0.32, 0.32, 0.34, 1.0] };
-                c.circle(x + 4.5, y - 3.5, 7.0, bg);
+                // A crescent: the outer circle's arc from one crossing to the other, back along
+                // the inner (cut) circle; no background colour assumed.
+                let (r1, (ox, oy), r2) = (8.0f32, (4.5f32, -3.5f32), 7.0f32);
+                let d = (ox * ox + oy * oy).sqrt();
+                let a = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
+                let base = oy.atan2(ox);
+                let span = (a / r1).clamp(-1.0, 1.0).acos();
+                let mut pts = Vec::new();
+                for i in 0..=24 {
+                    let t = base + span + (TAU - 2.0 * span) * i as f32 / 24.0;
+                    pts.push((x + r1 * t.cos(), y + r1 * t.sin()));
+                }
+                let (p1x, p1y) = (r1 * (base - span).cos() - ox, r1 * (base - span).sin() - oy);
+                let (p2x, p2y) = (r1 * (base + span).cos() - ox, r1 * (base + span).sin() - oy);
+                let (b1, b2) = (p1y.atan2(p1x), p2y.atan2(p2x));
+                let mut sweep = b2 - b1;
+                while sweep > 0.0 {
+                    sweep -= TAU;
+                }
+                for i in 0..=16 {
+                    let t = b1 + sweep * i as f32 / 16.0;
+                    pts.push((x + ox + r2 * t.cos(), y + oy + r2 * t.sin()));
+                }
+                c.polygon(&pts, col);
             }
             Glyph::Dark => {
                 c.ring(x, y, 8.0, 1.8, col);
@@ -488,9 +523,8 @@ enum Part {
 
 /// Now Playing is in the layout (a player has a track).
 static MEDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const MEDIA_H: f32 = 64.0;
-/// The transport buttons' width, from the right edge of the Now Playing tile.
-const MEDIA_BTN: f32 = 34.0;
+/// The transport row: three 32 px cells, 2 apart.
+const MEDIA_ROW: f32 = 100.0;
 
 /// Now Playing kept fresh on a thread of its own (D-Bus calls never block a frame); commands
 /// to the player go the same way.
@@ -528,8 +562,7 @@ fn start_media() -> Media {
     Media { now, cmds }
 }
 
-const SMALL: f32 = 52.0;
-const BOTTOM_H: f32 = 44.0;
+
 
 struct Control {
     /// Open windows (app id, title), to tell background apps from ones with a window.
@@ -583,47 +616,143 @@ fn part_id(p: Part) -> u64 {
     p as u64 * 10
 }
 
-/// Layout in logical px: (part, x, y, w, h).
+/// Layout in logical px: (part, x, y, w, h). MacShell's grid: 4 columns, controls placed in
+/// order at the first free spot (its default order, Lumen's own controls after it), the two
+/// sliders 10 px apart, then a row of glass pills.
 fn layout() -> Vec<(Part, f32, f32, f32, f32)> {
-    let half = (W - 2.0 * PAD - GAP) / 2.0;
-    let full = W - 2.0 * PAD;
-    let mut v = Vec::new();
-    let mut y = PAD;
-    if MEDIA.load(std::sync::atomic::Ordering::Relaxed) {
-        v.push((Part::Media, PAD, y, full, MEDIA_H));
-        y += MEDIA_H + GAP;
+    // (part, columns, rows)
+    let order: [(Part, usize, usize); 15] = [
+        (Part::Wifi, 2, 1),
+        (Part::Media, 2, 2),
+        (Part::Bluetooth, 2, 1),
+        (Part::Airplane, 1, 1),
+        (Part::Focus, 2, 1),
+        (Part::Record, 2, 1),
+        (Part::Night, 1, 1),
+        (Part::Dark, 1, 1),
+        (Part::Shot, 1, 1),
+        (Part::AirDrop, 2, 1),
+        (Part::Energy, 2, 1),
+        (Part::Timers, 2, 1),
+        (Part::BatteryInfo, 2, 1),
+        (Part::Brightness, 4, 1),
+        (Part::Sound, 4, 1),
+    ];
+    let mut occ = vec![[false; 4]; 16];
+    let mut placed = Vec::new();
+    for (part, w, h) in order {
+        'find: for r in 0..16 {
+            for c in 0..=(4 - w) {
+                if (r..r + h).all(|rr| (c..c + w).all(|cc| !occ[rr][cc])) {
+                    for row in occ.iter_mut().skip(r).take(h) {
+                        for cell in row.iter_mut().skip(c).take(w) {
+                            *cell = true;
+                        }
+                    }
+                    placed.push((part, c, r, w, h));
+                    break 'find;
+                }
+            }
+        }
     }
-    for (a, b) in [(Part::Wifi, Part::Bluetooth), (Part::AirDrop, Part::Focus), (Part::Energy, Part::Timers)] {
-        v.push((a, PAD, y, half, TILE_H));
-        v.push((b, PAD + half + GAP, y, half, TILE_H));
-        y += TILE_H + GAP;
+    let rows = placed.iter().map(|p| p.2 + p.4).max().unwrap_or(0);
+    let slider_row = |r: usize| placed.iter().any(|p| matches!(p.0, Part::Brightness | Part::Sound) && p.2 == r);
+    let mut ys = vec![0.0f32; rows + 1];
+    for r in 1..=rows {
+        ys[r] = ys[r - 1] + CELL_H + if slider_row(r) || slider_row(r - 1) { SLIDER_GAP } else { GAP };
     }
-    // Five round buttons across.
-    let smalls = [Part::Dark, Part::Night, Part::Airplane, Part::Record, Part::Shot];
-    let step = (full - SMALL) / (smalls.len() as f32 - 1.0);
-    for (i, p) in smalls.iter().enumerate() {
-        v.push((*p, PAD + i as f32 * step, y, SMALL, SMALL));
-    }
-    y += SMALL + GAP;
-    v.push((Part::Brightness, PAD, y, full, SLIDER_H));
-    y += SLIDER_H + GAP;
-    v.push((Part::Sound, PAD, y, full, SLIDER_H));
-    y += SLIDER_H + GAP;
-    // Battery on the left; Settings, Lock, Power on the right.
-    v.push((Part::BatteryInfo, PAD, y, full - 3.0 * (BOTTOM_H + 8.0), BOTTOM_H));
-    for (i, p) in [Part::Settings, Part::Lock, Part::PowerMenu].iter().enumerate() {
-        v.push((*p, W - PAD - (3 - i) as f32 * (BOTTOM_H + 8.0) + 8.0, y, BOTTOM_H, BOTTOM_H));
+    let mut v: Vec<(Part, f32, f32, f32, f32)> = placed
+        .iter()
+        .map(|&(part, c, r, w, h)| {
+            let x = c as f32 * (COL_W + GAP);
+            let wpx = w as f32 * COL_W + (w as f32 - 1.0) * GAP;
+            let hpx = ys[r + h - 1] + CELL_H - ys[r];
+            (part, x, ys[r], wpx, hpx)
+        })
+        .collect();
+    // The pills, centred.
+    let y = ys[rows - 1] + CELL_H + 10.0;
+    let widths: Vec<(Part, f32)> = [Part::Settings, Part::Lock, Part::PowerMenu].iter().map(|p| (*p, pill_width(*p))).collect();
+    let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + 8.0 * (widths.len() as f32 - 1.0);
+    let mut x = (W - total) / 2.0;
+    for (p, w) in widths {
+        v.push((p, x, y, w, PILL_H));
+        x += w + 8.0;
     }
     v
+}
+
+fn pill_label(p: Part) -> &'static str {
+    match p {
+        Part::Settings => "Settings…",
+        Part::Lock => "Lock Screen",
+        _ => "Power…",
+    }
+}
+
+/// A pill's width: its label (12 px Open Runde Semibold) plus 16 px each side.
+fn pill_width(p: Part) -> f32 {
+    PILL_FONT.with(|f| f.as_ref().map(|f| f.width(pill_label(p), 12.0)).unwrap_or(60.0)) + 32.0
+}
+
+thread_local! {
+    static PILL_FONT: Option<Font> = cc_font();
+}
+
+/// MacShell's Control Center face: Open Runde Semibold for all of its text.
+fn cc_font() -> Option<Font> {
+    Font::load("Open Runde:semibold").or_else(|| Font::load("Geist:bold"))
+}
+
+/// The slider knob (x, y, w, h, radius): MacShell's 21 x 14 rounded square, 27 x 17 held,
+/// popping in from half size with the hover spring.
+fn knob_rect(tx: f32, tw: f32, cy: f32, v: f32, k: f32, held: f32) -> (f32, f32, f32, f32, f32) {
+    let sc = 0.5 + 0.5 * k.min(1.2);
+    let (kw, kh) = ((21.0 + 6.0 * held) * sc, (14.0 + 3.0 * held) * sc);
+    let rad = (kh / 2.0).min((8.0 + 3.0 * held) * sc);
+    (tx + tw * v - kw / 2.0, cy - kh / 2.0, kw, kh, rad)
+}
+
+/// One of Lumen's glyphs (about 18 px across) at `k` times its size.
+fn glyph_at(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, k: f32, col: [f32; 4]) {
+    if (k - 1.0).abs() < 0.01 {
+        g.draw(c, cx, cy, col);
+        return;
+    }
+    let half = 14.0;
+    let s = c.scale * k;
+    let px = (2.0 * half * s).ceil() as u32;
+    let Some(pm) = resvg::tiny_skia::Pixmap::new(px.max(1), px.max(1)) else { return };
+    let mut tmp = Canvas { pixmap: pm, scale: s };
+    g.draw(&mut tmp, half, half, col);
+    let x0 = ((cx - half * k) * c.scale).round() as i32;
+    let y0 = ((cy - half * k) * c.scale).round() as i32;
+    c.blit(&tmp.pixmap, x0, y0, 1.0);
+}
+
+/// Baseline for text of `size` whose line box starts at `top` (Qt's Text y).
+fn base(font: &Font, top: f32, size: f32) -> f32 {
+    top + font.ascent(size)
 }
 
 fn height() -> f32 {
     layout().iter().map(|p| p.2 + p.4).fold(0.0, f32::max) + PAD
 }
 
-const TRACK_X: f32 = 16.0;
-const TRACK_Y: f32 = 40.0;
-const TRACK_H: f32 = 22.0;
+/// Slider tiles (MacShell's CCSlider at x 12, y 28, 28 tall): the track runs from TRACK_X to the
+/// tile's width minus `track_r`; the slider row starts at TRACK_Y.
+const TRACK_X: f32 = 40.0;
+const TRACK_Y: f32 = 28.0;
+/// The track's centre line.
+const TRACK_CY: f32 = 42.0;
+/// Sound keeps a mute button (28 px) at its right end.
+fn track_r(part: Part) -> f32 {
+    if part == Part::Sound {
+        12.0 + 36.0 + 26.0
+    } else {
+        12.0 + 26.0
+    }
+}
 
 /// Tiles that open a detail (everywhere but their round icon).
 fn tile_module(p: Part) -> Option<Module> {
@@ -645,104 +774,164 @@ impl Control {
         layout().into_iter().find(|&(_, px, py, pw, ph)| x >= px && x < px + pw && y >= py && y < py + ph).map(|(p, px, py, pw, _)| (p, px, py, pw))
     }
 
-    /// Now Playing: the cover, the title and artist, ⏮ ⏯ ⏭ on the right (Tahoe's tile).
+    /// MacShell's Now Playing tile (2x2, radius 34): the cover (52 px, radius 13) at the top
+    /// left, the title (13) and artist (12) under it at y 66, ⏮ ⏯ ⏭ (26 px glyphs in 32 x 30
+    /// cells) centred along the bottom; dimmed with nothing playing.
     #[allow(clippy::too_many_arguments)]
-    fn now_playing(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32, hover: f32, held: f32, n: &lumen_shell::mpris::NowPlaying) {
-        c.liquid_button(x, y, w, MEDIA_H, 20.0, hover, held);
-        let (ax, ay, side) = (x + 10.0, y + 10.0, MEDIA_H - 20.0);
-        if self.art.as_ref().map(|a| &a.0) != n.art.as_ref() {
+    fn now_playing(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, hover: f32, n: Option<&lumen_shell::mpris::NowPlaying>) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, h, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let (ax, ay, side) = (x + 12.0, y + 12.0, 52.0);
+        let art = n.and_then(|n| n.art.clone());
+        if self.art.as_ref().map(|a| &a.0) != art.as_ref() {
             let px = (side * c.scale) as u32;
-            self.art = n.art.clone().map(|p| {
+            self.art = art.map(|p| {
                 let img = lumen_shell::ui::load_icon(std::path::Path::new(&p), px);
                 (p, img)
             });
         }
         match self.art.as_ref().and_then(|a| a.1.as_ref()) {
-            Some(img) => c.image_rounded(img, ax, ay, side, side, 8.0),
+            Some(img) => c.image_rounded(img, ax, ay, side, side, 13.0),
             None => {
-                c.rounded_rect(ax, ay, side, side, 8.0, [1.0, 1.0, 1.0, 0.14]);
-                // a note
+                c.rounded_rect(ax, ay, side, side, 13.0, [1.0, 1.0, 1.0, 0.10]);
+                // a note, 22 px
                 let (cx, cy) = (ax + side / 2.0, ay + side / 2.0);
-                c.circle(cx - 4.0, cy + 6.0, 4.0, [1.0, 1.0, 1.0, 0.8]);
-                c.polyline(&[(cx - 0.5, cy + 6.0), (cx - 0.5, cy - 9.0), (cx + 7.0, cy - 6.0)], 2.0, [1.0, 1.0, 1.0, 0.8]);
+                let col = [1.0, 1.0, 1.0, 0.62];
+                c.circle(cx - 4.5, cy + 6.0, 3.6, col);
+                c.circle(cx + 5.5, cy + 4.0, 3.6, col);
+                c.polyline(&[(cx - 1.2, cy + 6.0), (cx - 1.2, cy - 8.0), (cx + 8.8, cy - 10.0), (cx + 8.8, cy + 4.0)], 1.8, col);
             }
         }
-        let tx = ax + side + 12.0;
-        let tw = w - (tx - x) - 3.0 * MEDIA_BTN - 8.0;
-        let title = if n.title.is_empty() { n.identity.as_str() } else { n.title.as_str() };
-        c.text(&self.bold, &fit(&self.bold, title, 13.0, tw), tx, y + 28.0, 13.0, [1.0, 1.0, 1.0, 0.96]);
-        let sub = if n.artist.is_empty() { n.identity.as_str() } else { n.artist.as_str() };
-        c.text(&self.font, &fit(&self.font, sub, 11.5, tw), tx, y + 45.0, 11.5, [1.0, 1.0, 1.0, 0.6]);
-        // ⏮ ⏯ ⏭
-        let cy = y + MEDIA_H / 2.0;
-        let white = |on: bool| [1.0, 1.0, 1.0, if on { 0.95 } else { 0.3 }];
-        let bx = |i: f32| x + w - 8.0 - MEDIA_BTN * (3.0 - i) + MEDIA_BTN / 2.0;
-        let (px, nx) = (bx(0.0), bx(2.0));
-        let pc = white(n.can_prev);
-        c.polygon(&[(px + 1.0, cy - 6.0), (px + 1.0, cy + 6.0), (px - 7.0, cy)], pc);
-        c.polygon(&[(px + 8.0, cy - 6.0), (px + 8.0, cy + 6.0), (px, cy)], pc);
-        c.rounded_rect(px - 8.5, cy - 6.0, 2.0, 12.0, 1.0, pc);
-        let mx = bx(1.0);
-        if n.playing && n.can_pause {
-            c.rounded_rect(mx - 6.0, cy - 8.0, 4.5, 16.0, 1.5, white(true));
-            c.rounded_rect(mx + 1.5, cy - 8.0, 4.5, 16.0, 1.5, white(true));
-        } else {
-            c.polygon(&[(mx - 5.0, cy - 9.0), (mx - 5.0, cy + 9.0), (mx + 9.0, cy)], white(!n.playing || n.can_pause));
+        let f = &self.bold;
+        let tw = w - 24.0;
+        let (title, artist) = match n {
+            Some(n) => (if n.title.is_empty() { n.identity.clone() } else { n.title.clone() }, n.artist.clone()),
+            None => ("Now Playing".to_string(), String::new()),
+        };
+        let fg = if n.is_some() { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.62] };
+        c.text(f, &fit(f, &title, 13.0, tw), x + 12.0, base(f, y + 66.0, 13.0), 13.0, fg);
+        if !artist.is_empty() {
+            c.text(f, &fit(f, &artist, 12.0, tw), x + 12.0, base(f, y + 66.0 + 16.25 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
         }
-        let nc = white(n.can_next);
-        c.polygon(&[(nx - 1.0, cy - 6.0), (nx - 1.0, cy + 6.0), (nx + 7.0, cy)], nc);
-        c.polygon(&[(nx - 8.0, cy - 6.0), (nx - 8.0, cy + 6.0), (nx, cy)], nc);
-        c.rounded_rect(nx + 6.5, cy - 6.0, 2.0, 12.0, 1.0, nc);
+        // ⏮ ⏯ ⏭
+        let a = if n.is_some() { 1.0 } else { 0.4 };
+        let wh = [1.0, 1.0, 1.0, a];
+        let row_x = x + (w - MEDIA_ROW) / 2.0;
+        let cy = y + h - 38.0 + 15.0;
+        let bx = |i: f32| row_x + i * 34.0 + 16.0;
+        let k = 26.0 / 18.0;
+        let (px, nx, mx) = (bx(0.0), bx(2.0), bx(1.0));
+        let tri = |c: &mut Canvas, x0: f32, dir: f32| c.polygon(&[(x0, cy - 5.5 * k / 1.4), (x0, cy + 5.5 * k / 1.4), (x0 + dir * 7.5 * k / 1.4, cy)], wh);
+        tri(c, px + 1.0, -1.0);
+        tri(c, px + 8.5, -1.0);
+        let playing = n.is_some_and(|n| n.playing && n.can_pause);
+        if playing {
+            c.rounded_rect(mx - 6.5, cy - 8.5, 4.5, 17.0, 1.5, wh);
+            c.rounded_rect(mx + 2.0, cy - 8.5, 4.5, 17.0, 1.5, wh);
+        } else {
+            c.polygon(&[(mx - 6.0, cy - 9.5), (mx - 6.0, cy + 9.5), (mx + 9.5, cy)], wh);
+        }
+        tri(c, nx - 8.5, 1.0);
+        tri(c, nx - 1.0, 1.0);
     }
 
+    /// MacShell's CCButton, wide (2x1): a 40 px round icon at x 12 (white with a blue glyph when
+    /// on, a grey disc when off), the name and state at x 62 (13 / 12 px, centred together); an
+    /// arrow fades in at the right edge while the pointer is over a tile with a page.
     #[allow(clippy::too_many_arguments)]
     fn tile(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph, title: &str, sub: &str, chevron: bool) {
-        // A glass platter that presses in while held.
-        c.liquid_button(x, y, w, TILE_H, 20.0, hover, held);
-        // Round icon button, blue when on (Tahoe); it swells a little while held.
-        let (cx, cy) = (x + 12.0 + 18.0, y + TILE_H / 2.0);
-        let r = 18.0 + held * 1.5;
-        let circle = [1.0 - on, 1.0 - 0.52 * on, 1.0, 0.18 + 0.82 * on];
-        let fg = [1.0, 1.0, 1.0, 0.9 + 0.1 * on];
-        c.circle(cx, cy, r, circle);
-        c.glass_rim(cx - r, cy - r, 2.0 * r, 2.0 * r, r, 0.5);
-        glyph.draw(c, cx, cy, fg);
-        let tx = x + 12.0 + 36.0 + 10.0;
-        let tw = w - (tx - x) - if chevron { 18.0 } else { 8.0 };
-        c.text(&self.bold, &fit(&self.bold, title, 13.0, tw), tx, y + 28.0, 13.0, [1.0, 1.0, 1.0, 0.96]);
-        c.text(&self.font, &fit(&self.font, sub, 11.5, tw), tx, y + 45.0, 11.5, [1.0, 1.0, 1.0, 0.6]);
-        if chevron {
-            chevron_at(c, x + w - 14.0, cy, 0.45 + 0.3 * hover);
+        let _ = held;
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let (cx, cy) = (x + 12.0 + 20.0, y + CELL_H / 2.0);
+        c.circle(cx, cy, 20.0, mix4([1.0, 1.0, 1.0, 0.16], [1.0, 1.0, 1.0, 1.0], on));
+        glyph_at(c, glyph, cx, cy, 1.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
+        let tx = x + 62.0;
+        let tw = w - (tx - x) - 12.0;
+        let f = &self.bold;
+        let (lh1, lh2) = (13.0 * 1.25, 12.0 * 1.25);
+        let top = y + (CELL_H - (lh1 + 1.0 + lh2)) / 2.0;
+        c.text(f, &fit(f, title, 13.0, tw), tx, base(f, top, 13.0), 13.0, [1.0, 1.0, 1.0, 1.0]);
+        c.text(f, &fit(f, sub, 12.0, tw), tx, base(f, top + lh1 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
+        // The arrow where it does not run into the text.
+        let room = tw - f.width(title, 13.0).max(f.width(sub, 12.0));
+        if chevron && hover > 0.01 && room > 18.0 {
+            chevron_at(c, x + w - 8.0 - 7.0, cy, 0.62 * hover);
         }
     }
 
-    /// A round 1×1 module (macOS's small buttons): a glass disc, blue when on.
+    /// MacShell's small (1x1) CCButton: the glyph alone (23 px), on the tile's glass; when on, the
+    /// whole tile turns white and the glyph blue.
     #[allow(clippy::too_many_arguments)]
-    fn small(&self, c: &mut Canvas, x: f32, y: f32, on: f32, hover: f32, held: f32, glyph: Glyph) {
-        let r = SMALL / 2.0 - held * 1.5;
-        let (cx, cy) = (x + SMALL / 2.0, y + SMALL / 2.0);
-        c.circle(cx, cy, r, [1.0 - on, 1.0 - 0.52 * on, 1.0, 0.12 + 0.05 * hover + 0.83 * on]);
-        c.glass_rim(cx - r, cy - r, 2.0 * r, 2.0 * r, r, 0.5 + 0.3 * hover);
-        glyph.draw(c, cx, cy, [1.0, 1.0, 1.0, 0.95]);
+    fn small(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph) {
+        let _ = held;
+        if on > 0.003 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, on]);
+        }
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover * (1.0 - on)]);
+        }
+        glyph_at(c, glyph, x + w / 2.0, y + CELL_H / 2.0, 23.0 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
     }
 
-    /// A Tahoe Control Center slider: no knob; the whole track swells while held, and the
-    /// end of the fill turns to glass. A chevron opens its detail.
+    /// MacShell's CCPill: a 28 px glass pill with its label (12 px).
+    fn pill(&self, c: &mut Canvas, x: f32, y: f32, w: f32, hover: f32, label: &str) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, PILL_H, PILL_H / 2.0, [1.0, 1.0, 1.0, 0.04 * hover]);
+        }
+        let f = &self.bold;
+        let tw = f.width(label, 12.0);
+        c.text(f, label, x + (w - tw) / 2.0, base(f, y + (PILL_H - 15.0) / 2.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// MacShell's slider tile (radius 26): the name at x 14, y 8 (12 px), the slider below it at
+    /// x 12, y 28: a 4 px track with a 16 px glyph at each end. The knob, a rounded square,
+    /// springs in while the pointer is over the tile and turns to glass while held. Sound keeps a
+    /// round mute button at the right.
     #[allow(clippy::too_many_arguments)]
-    fn slider(&self, c: &mut Canvas, x: f32, y: f32, w: f32, title: &str, value: f32, held: f32, icon: Glyph, hover: f32) {
-        c.liquid_button(x, y, w, SLIDER_H, 20.0, 0.0, 0.0);
-        c.text(&self.bold, title, x + 16.0, y + 26.0, 13.0, [1.0, 1.0, 1.0, 0.96]);
-        chevron_at(c, x + w - 16.0, y + 21.0, 0.45 + 0.3 * hover);
-        let grow = held * 4.0;
-        let (tx, ty, tw, th) = (x + TRACK_X - grow, y + TRACK_Y - grow / 2.0, w - 2.0 * TRACK_X + 2.0 * grow, TRACK_H + grow);
-        c.rounded_rect(tx, ty, tw, th, th / 2.0, [1.0, 1.0, 1.0, 0.18]);
-        let fill = (tw * value.clamp(0.0, 1.0)).max(th);
-        c.rounded_rect(tx, ty, fill, th, th / 2.0, [1.0, 1.0, 1.0, 0.95]);
-        icon.draw(c, tx + 13.0 + grow / 2.0, ty + th / 2.0, [0.25, 0.25, 0.28, 1.0]);
-        // The leading edge: a glass bead that magnifies the boundary while dragging.
-        let bead = th + 8.0;
-        c.glass_lens(tx + fill - bead * 0.75, ty - 4.0, bead * 1.2, bead, bead / 2.0, 1.4, held);
-        c.glass_rim(tx, ty, tw, th, th / 2.0, 0.3 + 0.5 * held);
+    fn slider(&self, c: &mut Canvas, part: Part, x: f32, y: f32, w: f32, title: &str, value: f32, held: f32, icon: Glyph, hover: f32, muted: bool) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, SLIDER_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let f = &self.bold;
+        c.text(f, title, x + 14.0, base(f, y + 8.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
+        if hover > 0.01 {
+            chevron_at(c, x + w - 18.0, y + 16.0, 0.62 * hover);
+        }
+        let cy = y + TRACK_CY;
+        let sw = w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 };
+        let (tx, tw) = (x + TRACK_X, (sw - 28.0 - 26.0).max(1.0));
+        let v = value.clamp(0.0, 1.0);
+        c.rounded_rect(tx, cy - 2.0, tw, 4.0, 2.0, [1.0, 1.0, 1.0, 0.20]);
+        if v > 0.0 {
+            c.rounded_rect(tx, cy - 2.0, (tw * v).max(2.0), 4.0, 2.0, [1.0, 1.0, 1.0, 1.0]);
+        }
+        glyph_at(c, icon, x + 12.0 + 12.0, cy, 0.72, [1.0, 1.0, 1.0, 1.0]);
+        glyph_at(c, icon, x + 12.0 + sw - 12.0, cy, 0.9, [1.0, 1.0, 1.0, 0.62]);
+        if part == Part::Sound {
+            // the mute button: a flat round button, white with a blue glyph while muted
+            let (bx, by) = (x + w - 12.0 - 14.0, y + 28.0 + 14.0);
+            c.circle(bx, by, 14.0, if muted { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.16] });
+            glyph_at(c, Glyph::Speaker, bx + 1.5, by, 0.72, if muted { ACCENT } else { [1.0, 1.0, 1.0, 1.0] });
+        }
+        // The knob: 21 x 14 on hover, 27 x 17 while held (its glass comes from the compositor).
+        let k = hover.max(held).clamp(0.0, 1.3);
+        if k > 0.01 {
+            let (kx, ky, kw, kh, rad) = knob_rect(tx, tw, cy, v, k, held);
+            let a = (k * 1.6).min(1.0);
+            let solid = (1.0 - held * 1.4).max(0.0);
+            if solid > 0.0 {
+                c.rounded_rect(kx, ky, kw, kh, rad, [1.0, 1.0, 1.0, a * solid]);
+            }
+            if held > 0.02 {
+                // the track seen through the glass, and a sheen along the top
+                let ha = (held * 1.6).min(1.0);
+                c.rounded_rect(kx.max(tx), cy - 2.0, (tx + tw * v - kx.max(tx)).clamp(0.0, kw), 4.0, 2.0, [1.0, 1.0, 1.0, 0.9 * ha * 0.5]);
+                c.rounded_rect(kx, ky, kw, kh * 0.5, rad, [1.0, 1.0, 1.0, 0.12 * ha]);
+            }
+        }
     }
 
     /// Takes the newest status the worker has read, if any. Returns whether one came.
@@ -759,8 +948,8 @@ impl Control {
     }
 
     /// The slider value under x for a slider part at (px, pw).
-    fn frac(x: f32, px: f32, pw: f32) -> f32 {
-        ((x - px - TRACK_X) / (pw - 2.0 * TRACK_X)).clamp(0.0, 1.0)
+    fn frac(part: Part, x: f32, px: f32, pw: f32) -> f32 {
+        ((x - px - TRACK_X) / (pw - TRACK_X - track_r(part))).clamp(0.0, 1.0)
     }
 
     /// Sends a slider value to the system; returns the job's number.
@@ -777,6 +966,21 @@ impl Control {
             Part::Sound => run_keyed("volume", &format!("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ {frac:.2}")),
             _ => 0,
         }
+    }
+
+    /// The value a slider part shows now.
+    fn slider_value(&self, part: Part) -> f32 {
+        let polled = match part {
+            Part::Brightness => self.st.backlight.as_ref().map(|(cur, max, _)| *cur as f32 / (*max).max(1) as f32).unwrap_or(1.0),
+            _ => {
+                if self.st.muted {
+                    0.0
+                } else {
+                    self.st.volume.unwrap_or(0.0)
+                }
+            }
+        };
+        self.shown(part, polled).clamp(0.0, 1.0)
     }
 
     /// The value a slider shows: the pointer's while dragged, then the released value until a
@@ -874,8 +1078,67 @@ impl Widget for Control {
         (W as u32, height() as u32)
     }
 
-    fn glass(&self, _shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
-        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 28, material: Material::Slab }]
+    /// Every tile, button and pill is its own glass (pressed ones shrink a little, as MacShell's
+    /// scale to 0.97); a held slider knob turns to glass; an open page is one panel growing out
+    /// of its tile while the grid's glass fades under it.
+    fn glass(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
+        let m = if self.detail.is_some() { self.springs.peek(S_MORPH).clamp(0.0, 1.2) } else { 0.0 };
+        let grid_a = (1.0 - m * 1.4).clamp(0.0, 1.0);
+        let mut v = Vec::new();
+        if grid_a > 0.0 {
+            for (part, x, y, w, ph) in layout() {
+                if part == Part::SoundIcon {
+                    continue;
+                }
+                let held = self.springs.peek(part_id(part) + 2).clamp(0.0, 1.0);
+                let sliders = matches!(part, Part::Brightness | Part::Sound);
+                let k = if sliders { 0.0 } else { 0.03 * held };
+                let (dx, dy) = (w * k / 2.0, ph * k / 2.0);
+                let (r, mat) = match part {
+                    Part::Brightness | Part::Sound => (SLIDER_R, Material::Clear),
+                    Part::Settings | Part::Lock | Part::PowerMenu => (PILL_H / 2.0, Material::Button),
+                    _ => (TILE_R, Material::Clear),
+                };
+                v.push(GlassRect {
+                    x: (x + dx).round() as i32,
+                    y: (y + dy).round() as i32,
+                    w: (w - 2.0 * dx).round() as i32,
+                    h: (ph - 2.0 * dy).round() as i32,
+                    radius: r.min((ph - 2.0 * dy) / 2.0).round() as u32,
+                    material: mat,
+                    alpha: grid_a,
+                });
+                if sliders && held > 0.02 {
+                    let v_now = self.slider_value(part);
+                    let tw = (w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 } - 28.0 - 26.0).max(1.0);
+                    let (kx, ky, kw, kh, rad) = knob_rect(x + TRACK_X, tw, y + TRACK_CY, v_now, 1.0, held);
+                    v.push(GlassRect {
+                        x: kx.round() as i32,
+                        y: ky.round() as i32,
+                        w: kw.round() as i32,
+                        h: kh.round() as i32,
+                        radius: rad.round() as u32,
+                        material: Material::Button,
+                        alpha: grid_a * (held * 1.6).min(1.0),
+                    });
+                }
+            }
+        }
+        if let Some(d) = &self.detail {
+            let (fx, fy, fw, fh) = d.from;
+            let (tx, ty, tw, th) = detail::full_rect(h as f32);
+            let lerp = |a: f32, b: f32| a + (b - a) * m;
+            v.push(GlassRect {
+                x: lerp(fx, tx).round() as i32,
+                y: lerp(fy, ty).round() as i32,
+                w: lerp(fw, tw).round() as i32,
+                h: lerp(fh, th).round() as i32,
+                radius: (TILE_R + (PAGE_R - TILE_R) * m.min(1.0)).round() as u32,
+                material: Material::Panel,
+                alpha: (m * 3.0).clamp(0.0, 1.0),
+            });
+        }
+        v
     }
 
     fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, _w: u32, h: u32) {
@@ -940,7 +1203,7 @@ impl Widget for Control {
         let mut damage = Vec::new();
         let mut grid_hash = 0u64;
         // Under a detail panel the grid steps back: faded as its tiles are copied in.
-        let grid_fade = if self.detail.is_some() { 1.0 - 0.97 * self.springs.peek(S_MORPH).clamp(0.0, 1.0) } else { 1.0 };
+        let grid_fade = if self.detail.is_some() { (1.0 - 1.4 * self.springs.peek(S_MORPH)).clamp(0.0, 1.0) } else { 1.0 };
         let q = |v: f32| (v * 1024.0).round() as i32;
         for (part, x, y, w, ph) in lay {
             if prof {
@@ -1042,58 +1305,50 @@ impl Widget for Control {
                 }
                 Part::Dark => {
                     let on = on_of(st.dark);
-                    self.small(c, x, y, on, hover, held, Glyph::Dark);
+                    self.small(c, x, y, w, on, hover, held, Glyph::Dark);
                 }
                 Part::Night => {
                     let on = on_of(Self::night_on());
-                    self.small(c, x, y, on, hover, held, Glyph::NightShift);
+                    self.small(c, x, y, w, on, hover, held, Glyph::NightShift);
                 }
                 Part::Airplane => {
                     let ap = self.reader.lists.lock().unwrap().airplane;
                     let on = on_of(ap);
-                    self.small(c, x, y, on, hover, held, Glyph::Airplane);
+                    self.small(c, x, y, w, on, hover, held, Glyph::Airplane);
                 }
                 Part::Record => {
                     let rec = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("lumen-recording").exists();
                     let on = on_of(rec);
-                    self.small(c, x, y, on, hover, held, Glyph::Record);
+                    self.tile(c, x, y, w, on, hover, held, Glyph::Record, "Record", if rec { "Recording" } else { "Screen" }, false);
                 }
-                Part::Shot => self.small(c, x, y, 0.0, hover, held, Glyph::Screenshot),
+                Part::Shot => self.small(c, x, y, w, 0.0, hover, held, Glyph::Screenshot),
                 Part::Brightness => {
                     let polled = st.backlight.as_ref().map(|(cur, max, _)| *cur as f32 / (*max).max(1) as f32).unwrap_or(1.0);
                     let v = self.shown(part, polled);
-                    self.slider(c, x, y, w, "Display", v, held, Glyph::Sun, hover);
+                    self.slider(c, part, x, y, w, "Display", v, held, Glyph::Sun, hover, false);
                 }
                 Part::Sound => {
                     let polled = if st.muted { 0.0 } else { st.volume.unwrap_or(0.0) };
                     let v = self.shown(part, polled);
-                    self.slider(c, x, y, w, if st.muted { "Sound (muted)" } else { "Sound" }, v, held, Glyph::Speaker, hover);
+                    self.slider(c, part, x, y, w, "Sound", v, held, Glyph::Speaker, hover, st.muted);
                 }
                 Part::SoundIcon => {}
                 Part::Media => {
-                    if let Some(n) = &now {
-                        self.now_playing(c, x, y, w, hover, held, n);
-                    }
+                    let n = now.clone();
+                    self.now_playing(c, x, y, w, ph, hover, n.as_ref());
                 }
                 Part::BatteryInfo => {
                     let (p, text) = self.battery_text();
-                    if hover > 0.01 {
-                        c.rounded_rect(x, y, w, BOTTOM_H, BOTTOM_H / 2.0, [1.0, 1.0, 1.0, 0.08 * hover]);
-                    }
-                    Glyph::Battery(p).draw(c, x + 22.0, y + BOTTOM_H / 2.0, [1.0, 1.0, 1.0, 0.85]);
-                    c.text(&self.font, &fit(&self.font, &text, 12.5, w - 48.0), x + 40.0, y + BOTTOM_H / 2.0 + 4.5, 12.5, [1.0, 1.0, 1.0, 0.8]);
+                    let (pct, rest) = match text.split_once(" · ") {
+                        Some((a, b)) => (a.to_string(), b.to_string()),
+                        None => (format!("{p}%"), text.clone()),
+                    };
+                    let _ = pct;
+                    self.tile(c, x, y, w, 0.0, hover, held, Glyph::Battery(p), "Battery", &format!("{p}% · {rest}"), true);
                 }
                 Part::Settings | Part::Lock | Part::PowerMenu => {
-                    let r = BOTTOM_H / 2.0 - held * 1.5;
-                    let (cx, cy) = (x + BOTTOM_H / 2.0, y + BOTTOM_H / 2.0);
-                    c.circle(cx, cy, r, [1.0, 1.0, 1.0, 0.12 + 0.08 * hover]);
-                    c.glass_rim(cx - r, cy - r, 2.0 * r, 2.0 * r, r, 0.45 + 0.3 * hover);
-                    let g = match part {
-                        Part::Settings => Glyph::Gear,
-                        Part::Lock => Glyph::Lock,
-                        _ => Glyph::Power,
-                    };
-                    g.draw(c, cx, cy, [1.0, 1.0, 1.0, 0.92]);
+                    let _ = held;
+                    self.pill(c, x, y, w, hover, pill_label(part));
                 }
             }
             if let Some((tx, ty, pm)) = c.grab(rx, ry, rw, rh) {
@@ -1181,9 +1436,9 @@ impl Widget for Control {
         self.pressed = hit.map(|h| h.0);
         self.drag = None;
         if let Some((part @ (Part::Brightness | Part::Sound), px, py, pw)) = hit {
-            let on_speaker = part == Part::Sound && x < px + TRACK_X + TRACK_H;
+            let on_speaker = part == Part::Sound && x > px + pw - 12.0 - 32.0;
             if y >= py + TRACK_Y - 6.0 && !on_speaker {
-                let f = Self::frac(x, px, pw);
+                let f = Self::frac(part, x, px, pw);
                 self.drag = Some(f);
                 self.set_slider(part, f);
             }
@@ -1212,7 +1467,7 @@ impl Widget for Control {
         let Some(&(_, px, _, pw, _)) = layout().iter().find(|l| l.0 == part) else {
             return false;
         };
-        let f = Self::frac(x as f32, px, pw);
+        let f = Self::frac(part, x as f32, px, pw);
         self.drag = Some(f);
         // The worker runs only the newest value; no need to throttle here.
         self.set_slider(part, f);
@@ -1297,7 +1552,7 @@ impl Widget for Control {
         // A slider drag ends where the pointer is, even outside the slider.
         if let (Some(part @ (Part::Brightness | Part::Sound)), Some(_)) = (pressed, self.drag.take()) {
             if let Some(&(_, px, _, pw, _)) = layout().iter().find(|l| l.0 == part) {
-                let f = Self::frac(x, px, pw);
+                let f = Self::frac(part, x, px, pw);
                 let seq = self.set_slider(part, f);
                 // Keep showing the new value until the system reports it.
                 self.hold.retain(|h| h.0 != part);
@@ -1315,13 +1570,14 @@ impl Widget for Control {
             return;
         }
         let ph = layout().iter().find(|l| l.0 == part).map(|l| l.4).unwrap_or(0.0);
-        // Speaker icon at the left end of the sound track mutes.
-        if part == Part::Sound && x < px + TRACK_X + TRACK_H && y >= py + TRACK_Y {
+        // The round button at the right end of the sound slider mutes.
+        if part == Part::Sound && x > px + pw - 12.0 - 32.0 && y >= py + TRACK_Y {
             part = Part::SoundIcon;
         }
-        // Details: a tile's text side; a slider's title row; the bottom row's battery, power.
+        // Pages: Wi-Fi and Bluetooth by their arrow (the rest of the tile switches), a slider's
+        // title row, Energy, Timers, Battery and Power as a whole.
         let opens = match part {
-            Part::Wifi | Part::Bluetooth => x > px + 52.0,
+            Part::Wifi | Part::Bluetooth => x > px + pw - 40.0,
             Part::Energy | Part::Timers | Part::BatteryInfo | Part::PowerMenu => true,
             Part::Brightness | Part::Sound => y < py + TRACK_Y - 6.0,
             _ => false,
@@ -1334,16 +1590,10 @@ impl Widget for Control {
         }
         if part == Part::Media {
             let Some(n) = self.media.now.lock().unwrap().clone() else { return };
-            // the buttons on the right; elsewhere: the player's window
-            let from_right = px + pw - 8.0 - x;
-            let method = if from_right < 0.0 {
-                "Raise"
-            } else if from_right < MEDIA_BTN {
-                "Next"
-            } else if from_right < 2.0 * MEDIA_BTN {
-                "PlayPause"
-            } else if from_right < 3.0 * MEDIA_BTN {
-                "Previous"
+            // the transport row along the bottom; elsewhere: the player's window
+            let row_x = px + (pw - MEDIA_ROW) / 2.0;
+            let method = if y >= py + ph - 38.0 && x >= row_x && x < row_x + MEDIA_ROW {
+                ["Previous", "PlayPause", "Next"][(((x - row_x) / 34.0) as usize).min(2)]
             } else {
                 "Raise"
             };
@@ -1482,8 +1732,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(_guard) = lumen_shell::single::toggle("lumen-control") else {
         return Ok(());
     };
-    let font = Font::load("Geist").or_else(|| Font::load("sans")).ok_or("no font")?;
-    let bold = Font::load("Geist:bold").or_else(|| Font::load("sans:bold")).ok_or("no font")?;
+    let font = cc_font().or_else(|| Font::load("sans")).ok_or("no font")?;
+    let bold = cc_font().or_else(|| Font::load("sans:bold")).ok_or("no font")?;
     lumen_shell::single::debug("lumen-control: fonts loaded");
     let worker = start_worker();
     let media = start_media();
@@ -1526,7 +1776,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     // Tests: LUMEN_CC_OPEN=wifi|bt|sound|display|energy|timers|power opens that detail.
     if let Some(m) = std::env::var("LUMEN_CC_OPEN").ok().and_then(|s| Module::from_name(&s)) {
-        control.open_detail(m, (PAD, PAD, W - 2.0 * PAD, TILE_H));
+        control.open_detail(m, (PAD, PAD, W - 2.0 * PAD, CELL_H));
         if let (Some(d), Some(px)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_SCROLL").ok().and_then(|v| v.parse::<f32>().ok())) {
             d.scroll = px;
         }

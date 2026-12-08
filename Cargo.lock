@@ -1416,6 +1416,7 @@ dependencies = [
  "libc",
  "lumen-protocols",
  "lumen-shell",
+ "serde_json",
  "smithay",
  "tiny-skia",
  "tracing",

@@ -28,6 +28,8 @@ pub struct Region {
     pub h: i32,
     pub radius: u32,
     pub material: Material,
+    /// 0..1 (v3 set_region_alpha).
+    pub alpha: f32,
 }
 
 #[derive(Debug, Default)]
@@ -93,7 +95,7 @@ pub fn commit(surface: &WlSurface) {
 }
 
 pub fn init_globals(dh: &DisplayHandle) {
-    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(2, ());
+    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(3, ());
     dh.create_global::<Lumen, LumenShellV1, ()>(3, ());
 }
 
@@ -148,13 +150,21 @@ impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
                 let material = match material.into_result() {
                     Ok(WireMaterial::Bar) => Material::BAR,
                     Ok(WireMaterial::Clear) => Material::CLEAR,
+                    Ok(WireMaterial::Button) => Material::BUTTON,
+                    Ok(WireMaterial::Panel) => Material::PANEL,
                     _ => Material::SLAB,
                 };
                 glass_state(surface, |g| {
-                    g.pending.push(Region { x, y, w: width.max(0), h: height.max(0), radius, material });
+                    g.pending.push(Region { x, y, w: width.max(0), h: height.max(0), radius, material, alpha: 1.0 });
                     g.dirty = true;
                 });
             }
+            lumen_glass_v1::Request::SetRegionAlpha { alpha } => glass_state(surface, |g| {
+                if let Some(r) = g.pending.last_mut() {
+                    r.alpha = (alpha.min(1000) as f32) / 1000.0;
+                    g.dirty = true;
+                }
+            }),
             lumen_glass_v1::Request::Destroy => {}
             _ => {}
         }

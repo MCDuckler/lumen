@@ -434,12 +434,12 @@ impl Widget for Dock {
 
     fn glass(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
         let radius = (ICON_RADIUS * ICON + PAD).round() as u32;
-        let mut out = vec![GlassRect { x: self.geo.slab_x.round() as i32, y: TOP as i32, w: self.geo.slab_w.round() as i32, h: h as i32 - TOP as i32, radius, material: Material::Slab }];
+        let mut out = vec![GlassRect { x: self.geo.slab_x.round() as i32, y: TOP as i32, w: self.geo.slab_w.round() as i32, h: h as i32 - TOP as i32, radius, material: Material::Slab, alpha: 1.0 }];
         if let Some((li, name)) = &self.label_app {
             let k = self.springs.peek(S_LABEL);
             if k > 0.02 {
                 if let Some(r) = self.label_rect(*li, name, &self.scales, k) {
-                    out.push(GlassRect { x: r.0.round() as i32, y: r.1.round() as i32, w: r.2.round() as i32, h: r.3.round() as i32, radius: (r.3 / 2.0 * 0.7).round() as u32, material: Material::Slab });
+                    out.push(GlassRect { x: r.0.round() as i32, y: r.1.round() as i32, w: r.2.round() as i32, h: r.3.round() as i32, radius: (r.3 / 2.0 * 0.7).round() as u32, material: Material::Slab, alpha: 1.0 });
                 }
             }
         }
