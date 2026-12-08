@@ -11,3 +11,8 @@ opt-level = 3
 # The shell draws on the CPU every frame: its own pixel loops need full optimisation too.
 [profile.dev.package.lumen-shell]
 opt-level = 3
+
+# smithay 0.7.0 with one fix: _NET_ACTIVE_WINDOW names the focused X11 window, not the root
+# (see vendor/smithay/src/xwayland/xwm/mod.rs, "Lumen patch").
+[patch.crates-io]
+smithay = { path = "vendor/smithay" }
