@@ -10,8 +10,9 @@ Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from
       a pane inside the window gets Material::SIDEBAR (lens, rim, border), the whole window
       Material::WINDOW
 - [x] spawned clients reaped (zombie lumen-launcher processes piled up)
-- [ ] alpha-keyed glass rule for apps that never ask (Firefox, Electron, terminals): per-app rule
-      in settings, translucent pixels get glass behind them
+- [x] glass rule for apps that never ask: ~/.config/lumen/glass-apps.conf (app_glass.rs), whole-frame
+      WINDOW glass, translucent pixels show it
+- [x] frame clip cuts everything outside the rounded frame (client shadow margins)
 - [~] exact Tahoe frame: radius 26 + Lumen shadow/clip on CSD windows too (done); hairline, traffic-light metrics; SSD for every
       app that accepts it
 
@@ -24,10 +25,12 @@ Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from
 - [x] Flatpak apps (done 2026-12-08, undo: `flatpak override --user --reset`): `flatpak override --filesystem=xdg-config/gtk-4.0:ro` (+ gtk-3.0)
 
 ## L3 Own apps on one GPU toolkit (lumen-ui on GPUI, Apache-2.0)
+- workspace ~/IdeaProjects/lumen-apps (own git, kept out of Lumen's build); gpui 0.2.2 from crates.io
 - [ ] Files (Finder-like), Notes, Preview; native lumen_glass_v1 materials
 - [ ] later: shell surfaces move from tiny-skia to the same toolkit
 
 ## L4 Replace / drop
-- Firefox kept: Lumen userChrome (Lumen-only profile) + L1 alpha rule
+- [x] Firefox kept: session/firefox (userChrome + user.js widget.transparent-windows, install.sh
+      with backups, --remove) + glass-apps.conf `firefox`; installed 2026-12-08 in default-release
 - Discord flatpak → Vesktop only; Spotify → user decides (WetOwl Desk?)
 - Electron, JetBrains: frame + matched theme only
