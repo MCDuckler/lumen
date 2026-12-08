@@ -6,7 +6,7 @@ license = "MIT"
 description = "Lumen: a Wayland compositor with Liquid Glass built into the renderer"
 
 [features]
-default = []
+default = ["udev"]
 # Real session backend (needs libseat: pacman -S seatd).
 udev = ["smithay/backend_udev", "smithay/backend_libinput", "smithay/backend_session_libseat"]
 
