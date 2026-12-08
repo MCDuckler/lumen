@@ -32,6 +32,16 @@ const RAMP_PX: f32 = 4096.0;
 /// grain (tools/wallpaper/fit.py, the residual's spread).
 const Q_NIGHT: [f32; 3] = [16.0, 14.0, 14.0];
 const Q_DAY: [f32; 3] = [32.0, 23.0, 27.0];
+/// Motion without music: the rings' wave height (image px), one wave out every this many
+/// seconds, drawn this many times a second (the dither's 8 px cells hide the steps). With
+/// music the wave grows by up to FLOW_MUSIC.
+const FLOW_IDLE: f32 = 26.0;
+const FLOW_IDLE_SECS: f64 = 30.0;
+const FLOW_MUSIC: f32 = 70.0;
+const IDLE_FPS: f64 = 12.0;
+/// The colours wander once round this often, at most HUE_SWING either way.
+const HUE_SECS: f32 = 300.0;
+const HUE_SWING: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Daytime {
@@ -64,11 +74,14 @@ pub struct Config {
     pub battery: Battery,
     /// Frames a second while music plays on mains.
     pub fps: u32,
+    /// `wall_motion`: the rings drift outward and the colours wander even without music
+    /// (a few frames a second; on mains, or on battery when `wall_battery = full`).
+    pub motion: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { live: true, music: true, strength: 0.5, daytime: Daytime::Sun, location: None, battery: Battery::Calm, fps: 60 }
+        Config { live: true, music: true, strength: 0.5, daytime: Daytime::Sun, location: None, battery: Battery::Calm, fps: 60, motion: true }
     }
 }
 
@@ -87,6 +100,7 @@ pub fn parse_key(c: &mut Config, k: &str, v: &str) -> bool {
                 _ => Battery::Calm,
             }
         }
+        "wall_motion" => c.motion = flag(v),
         "wall_fps" => c.fps = v.parse::<u32>().unwrap_or(60).clamp(10, 120),
         "location" => {
             c.location = v.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
@@ -199,6 +213,13 @@ struct Live {
     calm: bool,
     strength: f32,
     last: Instant,
+    /// The rings' outward flow: phase (radians) and height (image px), and the colours'
+    /// wander (radians of hue), all eased so nothing jumps.
+    flow: f64,
+    flow_amp: f32,
+    hue: f32,
+    /// A hue kick (radians) that decays: the drop's.
+    kick: f32,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -243,6 +264,10 @@ pub fn tick(state: &mut crate::Lumen) -> Duration {
         calm: false,
         strength: cfg.strength,
         last: Instant::now(),
+        flow: 0.0,
+        flow_amp: 0.0,
+        hue: 0.0,
+        kick: 0.0,
     });
     let dt = live.last.elapsed().as_secs_f32().min(0.5);
     live.last = Instant::now();
@@ -273,8 +298,45 @@ pub fn tick(state: &mut crate::Lumen) -> Duration {
     if live.amount > 0.0 || was > 0.0 {
         due = true;
     }
+    // motion: the rings flow outward, the colours wander; with WetOwl a wave a bar
+    let moving = cfg.live && cfg.motion && seen && !h.saver && (h.mains || cfg.battery == Battery::Full);
+    let source = live.music.as_ref().filter(|_| playing).map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let (speed, height) = match &source {
+        Some(music::Source::Desk(t)) => {
+            let m = t.moment(music::now_ms());
+            (std::f64::consts::TAU * 1000.0 / (4.0 * m.period.max(150.0)), FLOW_IDLE + FLOW_MUSIC * live.strength * (0.4 + m.energy as f32))
+        }
+        Some(music::Source::Other { .. }) => (std::f64::consts::TAU / 9.0, FLOW_IDLE + 0.6 * FLOW_MUSIC * live.strength),
+        _ => (std::f64::consts::TAU / FLOW_IDLE_SECS, FLOW_IDLE),
+    };
+    let height = if moving { height } else { 0.0 };
+    let was_amp = live.flow_amp;
+    live.flow_amp += (height - live.flow_amp).clamp(-dt * 30.0, dt * 30.0);
+    if live.flow_amp > 0.0 {
+        live.flow = (live.flow + speed * dt as f64) % (std::f64::consts::TAU * 1000.0);
+        live.hue = (live.hue + dt * std::f32::consts::TAU / HUE_SECS) % std::f32::consts::TAU;
+    }
+    if let Some(music::Source::Desk(t)) = &source {
+        let m = t.moment(music::now_ms());
+        if m.since_drop.is_some_and(|s| s < 0.25) {
+            live.kick = 0.35;
+        }
+    }
+    live.kick *= (-dt / 3.0).exp();
+    if live.kick < 0.005 {
+        live.kick = 0.0;
+    }
+    if live.flow_amp > 0.0 || was_amp > 0.0 || live.kick > 0.0 {
+        due = true;
+    }
     let fps = if live.calm { cfg.fps.min(30) } else { cfg.fps };
-    let next = if live.amount > 0.0 || playing { Duration::from_secs_f64(1.0 / fps as f64) } else { idle };
+    let next = if live.amount > 0.0 || playing {
+        Duration::from_secs_f64(1.0 / fps as f64)
+    } else if live.flow_amp > 0.0 {
+        Duration::from_secs_f64(1.0 / IDLE_FPS)
+    } else {
+        idle
+    };
     if due {
         live.frame += 1;
         drop(g);
@@ -293,6 +355,8 @@ pub struct Params {
     pub fx1: [f32; 4],
     pub fx2: [f32; 4],
     pub tint: [f32; 4],
+    /// Flow phase (radians), flow height (image px), hue turn (radians), -.
+    pub fx3: [f32; 4],
 }
 
 impl Params {
@@ -307,6 +371,7 @@ impl Params {
             fx1: [0.0; 4],
             fx2: [0.0, 0.0, 1.0, 0.0],
             tint: [1.0, 1.0, 1.0, 0.0],
+            fx3: [0.0; 4],
         }
     }
 }
@@ -317,6 +382,10 @@ pub fn current() -> Option<(u64, Params)> {
     let live = g.as_ref()?;
     let mut p = Params::still(live.look);
     p.look_gen = live.look_gen;
+    if live.flow_amp > 0.0 || live.kick > 0.0 {
+        let swing = HUE_SWING * (live.flow_amp / FLOW_IDLE).min(1.0);
+        p.fx3 = [(live.flow % std::f64::consts::TAU) as f32, live.flow_amp, swing * live.hue.sin() + live.kick, 0.0];
+    }
     if live.amount > 0.0 {
         let source = live.music.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
         music_fx(&mut p, &source, live.amount * live.strength * 2.0, live.calm);
@@ -337,10 +406,10 @@ fn music_fx(p: &mut Params, source: &music::Source, k: f32, calm: bool) {
         music::Source::Other { tint } => {
             // no beats: a slow breath, the cover's colour in the mid rings
             let t = music::now_ms() / 1000.0;
-            p.fx1[0] = k * 0.008 * (0.5 + 0.5 * (t * std::f64::consts::TAU * 0.2).sin() as f32);
+            p.fx1[0] = k * 0.012 * (0.5 + 0.5 * (t * std::f64::consts::TAU * 0.2).sin() as f32);
             if let Some(c) = tint {
                 let c = rgb(*c);
-                p.tint = [c[0], c[1], c[2], 0.18 * k.min(1.0)];
+                p.tint = [c[0], c[1], c[2], 0.4 * k.min(1.0)];
             }
         }
         music::Source::Desk(t) => {
@@ -351,10 +420,10 @@ fn music_fx(p: &mut Params, source: &music::Source, k: f32, calm: bool) {
             let env = if beat_ms < attack { beat_ms / attack } else { (-(beat_ms - attack) / (0.35 * m.period as f32)).exp() };
             let half = if m.breakdown { 0.5 } else { 1.0 };
             let accent = if m.downbeat { 1.6 } else { 1.0 };
-            p.fx1[0] = k * 0.012 * env * accent * half * (0.5 + m.energy as f32);
+            p.fx1[0] = k * 0.02 * env * accent * half * (0.5 + m.energy as f32);
             if let Some(c) = m.tint {
                 let c = rgb(c);
-                p.tint = [c[0], c[1], c[2], 0.12 * k.min(1.0)];
+                p.tint = [c[0], c[1], c[2], 0.35 * k.min(1.0)];
             }
             if m.breakdown {
                 p.fx2[2] = 1.0 - 0.2 * k.min(1.0);
@@ -368,19 +437,19 @@ fn music_fx(p: &mut Params, source: &music::Source, k: f32, calm: bool) {
                 _ if m.build => 0.4,
                 _ => 0.0,
             };
-            p.fx1[1] = k * 0.06 * build;
+            p.fx1[1] = k * 0.1 * build;
             p.fx2[2] += 0.15 * k.min(1.0) * build;
             // a ripple out through the rings at the start of every 8-bar phrase
             if m.bar.rem_euclid(8) == 0 {
                 p.fx1[2] = m.bar_phase as f32 * 3600.0;
-                p.fx1[3] = k * (1.0 - m.bar_phase as f32);
+                p.fx1[3] = k * 1.8 * (1.0 - m.bar_phase as f32);
             }
             // the drop: one bright ring out from the core, and the core flares
             if let Some(s) = m.since_drop.filter(|s| *s < 8.0) {
                 let s = s as f32;
                 p.fx2[0] = s / 6.0 * 3800.0;
-                p.fx2[1] = k * 0.22 * (1.0 - s / 6.0).max(0.0);
-                p.fx2[3] = k * 0.18 * (-s / 2.0).exp();
+                p.fx2[1] = k * 0.35 * (1.0 - s / 6.0).max(0.0);
+                p.fx2[3] = k * 0.25 * (-s / 2.0).exp();
             }
         }
     }
@@ -572,6 +641,7 @@ impl Target {
                 UniformName::new("u_fx1", UniformType::_4f),
                 UniformName::new("u_fx2", UniformType::_4f),
                 UniformName::new("u_tint", UniformType::_4f),
+                UniformName::new("u_fx3", UniformType::_4f),
             ];
             self.program = Some(renderer.compile_custom_texture_shader(shader::SUN, &u)?);
         }
@@ -595,6 +665,7 @@ impl Target {
             Uniform::new("u_fx1", p.fx1),
             Uniform::new("u_fx2", p.fx2),
             Uniform::new("u_tint", p.tint),
+            Uniform::new("u_fx3", p.fx3),
         ];
         let ramp_size = ramp.size().to_f64();
         let mut fb = renderer.bind(tex)?;
@@ -633,6 +704,8 @@ mod tests {
         let mut c = Config::default();
         assert!(parse_key(&mut c, "wall_music", "off"));
         assert!(!c.music);
+        assert!(parse_key(&mut c, "wall_motion", "off"));
+        assert!(!c.motion);
         assert!(parse_key(&mut c, "location", "48.8, 9.2"));
         assert_eq!(c.location, Some((48.8, 9.2)));
         assert!(!parse_key(&mut c, "frost", "5"));

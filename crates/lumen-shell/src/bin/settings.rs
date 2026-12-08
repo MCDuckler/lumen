@@ -468,6 +468,7 @@ enum Item {
     /// The live sun: on, music, follow the sun, how much, on battery (index into WALL_BATTERY).
     WallLive,
     WallMusic,
+    WallMotion,
     WallSun,
     WallStrength,
     WallBattery(usize),
@@ -508,6 +509,7 @@ fn key(item: Item, part: u64) -> u64 {
         Item::WallMusic => 1001,
         Item::WallSun => 1002,
         Item::WallStrength => 1003,
+        Item::WallMotion => 1004,
         Item::WallBattery(i) => 1010 + i as u64,
     };
     base * 10 + part
@@ -764,8 +766,12 @@ impl Settings {
                 ls::set_setting("screen_corners", &CORNERS[i].1.to_string());
                 return;
             }
-            Item::WallLive | Item::WallMusic => {
-                let k = if item == Item::WallLive { "wall_live" } else { "wall_music" };
+            Item::WallLive | Item::WallMusic | Item::WallMotion => {
+                let k = match item {
+                    Item::WallLive => "wall_live",
+                    Item::WallMusic => "wall_music",
+                    _ => "wall_motion",
+                };
                 let on = ls::setting(k).as_deref() != Some("off");
                 ls::set_setting(k, if on { "off" } else { "on" });
                 return;
@@ -992,6 +998,7 @@ impl Settings {
                 ("Live".to_string(), Control::Switch(Item::WallLive, on("wall_live"))),
                 ("Follows the sun (else light / dark mode)".to_string(), Control::Switch(Item::WallSun, get("wall_daytime", "sun") == "sun")),
                 ("Moves with the music".to_string(), Control::Switch(Item::WallMusic, on("wall_music"))),
+                ("Drifts without music".to_string(), Control::Switch(Item::WallMotion, on("wall_motion"))),
                 ("How much".to_string(), Control::Slider(Item::WallStrength, strength)),
                 (
                     "On battery".to_string(),

@@ -62,7 +62,7 @@ fn read(conn: &Connection, bus: &str) -> Option<NowPlaying> {
         .and_then(|v| Vec::<String>::try_from(v).ok())
         .map(|a| a.join(", "))
         .unwrap_or_else(|| string(get("xesam:artist")));
-    let art = Some(string(get("mpris:artUrl"))).filter(|a| a.starts_with("file://")).map(|a| a.trim_start_matches("file://").to_string());
+    let art = local_art(&string(get("mpris:artUrl")));
     if title.is_empty() && status != "Playing" {
         return None;
     }
@@ -115,4 +115,75 @@ pub fn key(method: &str) -> Option<NowPlaying> {
     }
     command(&conn, &p.bus, method);
     Some(p)
+}
+
+/// A cover as a local path: `file://` as is; `http(s)://` (Spotify's, browsers') from a
+/// cache under ~/.cache/lumen/art, fetched in the background the first time it is asked for
+/// (None until it is there: the next poll has it).
+fn local_art(url: &str) -> Option<String> {
+    if let Some(p) = url.strip_prefix("file://") {
+        return Some(p.to_string());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    let dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
+        .join("lumen/art");
+    let base = dir.join(format!("{:016x}", h.finish()));
+    // named by what it is (the loaders go by extension)
+    for ext in ["jpg", "png", "webp", "gif"] {
+        let p = base.with_extension(ext);
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 0) {
+            return p.to_str().map(str::to_string);
+        }
+    }
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.iter().any(|a| a == url) {
+        return None;
+    }
+    if asked.len() > 64 {
+        asked.clear();
+    }
+    asked.push(url.to_string());
+    let url = url.to_string();
+    let _ = std::thread::Builder::new().name("mpris-art".into()).spawn(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        let tmp = base.with_extension("part");
+        let ok = std::process::Command::new("curl")
+            .args(["-sfL", "--max-time", "15", "--max-filesize", "8000000", "--proto", "=https,http", "-o"])
+            .arg(&tmp)
+            .arg(&url)
+            .status()
+            .is_ok_and(|s| s.success());
+        let head = std::fs::read(&tmp).ok().map(|b| b[..b.len().min(12)].to_vec()).unwrap_or_default();
+        let ext = match head.as_slice() {
+            [0xff, 0xd8, ..] => Some("jpg"),
+            [0x89, b'P', b'N', b'G', ..] => Some("png"),
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+            [b'G', b'I', b'F', ..] => Some("gif"),
+            _ => None,
+        };
+        if let (true, Some(ext)) = (ok, ext) {
+            let _ = std::fs::rename(&tmp, base.with_extension(ext));
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        // a small cache: the oldest covers go past 200
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut files: Vec<_> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+            if files.len() > 200 {
+                files.sort();
+                for (_, p) in &files[..files.len() - 200] {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    });
+    None
 }

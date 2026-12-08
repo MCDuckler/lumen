@@ -265,7 +265,8 @@ fn run(out: &Arc<Mutex<Source>>, wake: &dyn Fn()) -> zbus::Result<()> {
 
 /// A cover's mean colour (file:// URLs only), 0xRRGGBB.
 fn cover_colour(url: &str) -> Option<u32> {
-    let path = url.strip_prefix("file://")?;
+    // mpris::read hands a local path (file:// stripped, remote covers cached)
+    let path = url.strip_prefix("file://").unwrap_or(url);
     let img = image::open(path).ok()?.thumbnail(16, 16).to_rgb8();
     let n = (img.width() * img.height()).max(1) as u64;
     let s = img.pixels().fold([0u64; 3], |a, p| [a[0] + p[0] as u64, a[1] + p[1] as u64, a[2] + p[2] as u64]);

@@ -1,6 +1,7 @@
 //! The sun's fragment shader. Drawn as a texture program over the whole wallpaper texture;
 //! `tex` is the ramp (1024 x 1: colour by radius, alpha = how much the mid rings take the
-//! record's colour). Mirrored on the CPU by [super::shade]: keep the two in step.
+//! record's colour). Mirrored on the CPU by [super::shade] for still pictures (no fx):
+//! keep the two in step.
 
 pub const SUN: &str = r#"#version 100
 //_DEFINES_
@@ -23,6 +24,7 @@ uniform vec3 u_q;       // the dither's steps per channel (0..255)
 uniform vec4 u_fx1;     // breath, tighten, ripple radius, ripple strength
 uniform vec4 u_fx2;     // shock radius, shock strength, saturation, core glow
 uniform vec4 u_tint;    // tint rgb, amount
+uniform vec4 u_fx3;     // flow phase, flow height (image px), hue turn (radians), -
 
 // 4x4 Bayer, 0..15/16 (GNOME's picture uses it transposed: call with (y, x))
 float b2(vec2 a) {
@@ -43,8 +45,20 @@ void main() {
     float r = r0 / (1.0 + u_fx1.x) * (1.0 + u_fx1.y);
     float d = (r0 - u_fx1.z) / 220.0;
     r -= u_fx1.w * 90.0 * d * exp(-d * d);
+    // the rings flow outward: a slow wave through the radius, calm at the core
+    r += u_fx3.y * sin(r0 * 0.00698 - u_fx3.x) * smoothstep(120.0, 700.0, r0);
     vec4 ramp = texture2D(tex, vec2(clamp(r / u_map.z, 0.0, 1.0), 0.5));
     vec3 c = ramp.rgb;
+    // the colours wander: a turn of hue (YIQ), the sun's white core left alone
+    if (u_fx3.z != 0.0) {
+        float y = dot(c, vec3(0.299, 0.587, 0.114));
+        float i = dot(c, vec3(0.596, -0.274, -0.322));
+        float qq = dot(c, vec3(0.211, -0.523, 0.312));
+        float cs = cos(u_fx3.z), sn = sin(u_fx3.z);
+        float i2 = i * cs - qq * sn;
+        float q2 = i * sn + qq * cs;
+        c = clamp(vec3(y + 0.956 * i2 + 0.621 * q2, y - 0.272 * i2 - 0.647 * q2, y - 1.106 * i2 + 1.703 * q2), 0.0, 1.0);
+    }
     vec3 w = vec3(0.2126, 0.7152, 0.0722);
     float lum = dot(c, w);
     vec3 tinted = u_tint.rgb * (lum / max(dot(u_tint.rgb, w), 0.05));
