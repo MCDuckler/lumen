@@ -445,6 +445,26 @@ impl Material {
         frost: Frost::Full,
     };
 
+    /// A pane floating inside an app window (a GTK sidebar on glass, as Tahoe's Finder): the app
+    /// draws its own tint; a real lens at the edges, a light rim and the wallpaper-tinted
+    /// border, no shadow (it sits on the window).
+    pub const SIDEBAR: Material = Material {
+        bezel: 18.0,
+        thickness: 22.0 * 0.8 * 1.6,
+        dispersion: 0.06 * 0.8 * 1.3,
+        magnify: 0.0,
+        tint: 0.0,
+        dark: 1.0,
+        saturation: 1.2,
+        grain: 0.0,
+        rim: 0.3,
+        rim_tint: 1.0,
+        flat_inner: 1.0,
+        shadow: 0.0,
+        border: 0.6,
+        frost: Frost::Full,
+    };
+
     /// Popovers and menus (MacShell's top-bar popovers: strength 1.25, no lens, 28 px blur).
     pub const SLAB: Material = {
         let mut m = gglass(24.0, 1.25, 0.5, 0.0);

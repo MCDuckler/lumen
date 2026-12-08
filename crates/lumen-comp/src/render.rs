@@ -441,7 +441,8 @@ impl Pipeline {
                     let rects = if pop { &windows[i].popup_blur } else { &windows[i].blur };
                     let areas: Vec<Rectangle<i32, Physical>> = rects
                         .iter()
-                        .filter_map(|(r, _)| {
+                        .filter_map(|g| {
+                            let r = &g.rect;
                             let (x0, y0) = (r.loc.x.floor() as i32 - reach, r.loc.y.floor() as i32 - reach);
                             let (x1, y1) = ((r.loc.x + r.size.w).ceil() as i32 + reach, (r.loc.y + r.size.h).ceil() as i32 + reach);
                             Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(full)
@@ -1051,13 +1052,13 @@ pub struct WindowDraw {
     /// Our title bar for X11 windows without one: its look and, once made, its texture.
     bar: Option<(crate::titlebar::Look, Option<GlesTexture>)>,
     /// Where the app asked for blur behind it (ext-background-effect), output px.
-    blur: Vec<(Rectangle<f64, Physical>, f64)>,
+    blur: Vec<GlassRegion>,
     /// The blurred desktop to draw there.
     backdrop: Option<GlesTexture>,
     /// The window's popups (menus, popovers), back to front, drawn after it; their blur rects
     /// and the blur of everything under them, the window included.
     popups: Vec<RescaleRenderElement<WinElem>>,
-    popup_blur: Vec<(Rectangle<f64, Physical>, f64)>,
+    popup_blur: Vec<GlassRegion>,
     popup_backdrop: Option<GlesTexture>,
 }
 
@@ -1075,16 +1076,15 @@ fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Prog
     let Some(tex) = &w.backdrop else {
         return Ok(());
     };
-    for (r, radius) in &w.blur {
-        let region = GlassRegion { rect: *r, radius: *radius, material: Material::WINDOW, alpha: 1.0 };
-        draw_glass_alpha(frame, tex, &programs.glass, &region, size, scale, w.alpha)?;
+    for region in &w.blur {
+        draw_glass_alpha(frame, tex, &programs.glass, region, size, scale, w.alpha * region.alpha)?;
     }
     Ok(())
 }
 
 /// Blur rects of `window`'s surfaces, in output px, after the window's own scaling about
 /// `centre` by `k`.
-fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, Physical>, centre: Point<i32, Physical>, k: f64, scale: f64) -> Vec<(Rectangle<f64, Physical>, f64)> {
+fn window_blur_rects(window: &smithay::desktop::Window, render_loc: Point<i32, Physical>, centre: Point<i32, Physical>, k: f64, scale: f64) -> Vec<GlassRegion> {
     match smithay::wayland::seat::WaylandFocus::wl_surface(window) {
         Some(root) => surface_blur_rects(&root, render_loc, centre, k, scale),
         None => Vec::new(),
@@ -1099,7 +1099,7 @@ fn surface_blur_rects(
     centre: Point<i32, Physical>,
     k: f64,
     scale: f64,
-) -> Vec<(Rectangle<f64, Physical>, f64)> {
+) -> Vec<GlassRegion> {
     use smithay::wayland::compositor::{with_surface_tree_downward, SubsurfaceCachedState, TraversalAction};
     let mut out = Vec::new();
     let offset = |states: &smithay::wayland::compositor::SurfaceData, at: Point<i32, smithay::utils::Logical>| {
@@ -1115,37 +1115,41 @@ fn surface_blur_rects(
         |_, states, at| TraversalAction::DoChildren(offset(states, *at)),
         |_, states, at| {
             let at = offset(states, *at);
-            // GTK sends its rounded window shape as a stack of rows: one rounded rect, with the
-            // corner radius read off how far the top rows are inset.
-            // Lumen's own apps (Settings) as windows: their glass regions blur like GTK's.
             let c0 = centre.to_f64();
             let o0 = render_loc.to_f64();
-            for g in crate::handlers::lumen_shell::regions_in(states) {
-                let r = Rectangle::<i32, smithay::utils::Logical>::new((at.x + g.x, at.y + g.y).into(), (g.w, g.h).into()).to_f64().to_physical(scale);
+            let place = |r: Rectangle<i32, smithay::utils::Logical>| -> Rectangle<f64, Physical> {
+                let r = Rectangle::<i32, smithay::utils::Logical>::new(r.loc + at, r.size).to_f64().to_physical(scale);
                 let loc = Point::<f64, Physical>::from((c0.x + (o0.x + r.loc.x - c0.x) * k, c0.y + (o0.y + r.loc.y - c0.y) * k));
-                out.push((Rectangle::new(loc, (r.size.w * k, r.size.h * k).into()), g.radius as f64 * scale * k));
+                Rectangle::new(loc, (r.size.w * k, r.size.h * k).into())
+            };
+            // Lumen's own apps (Settings) as windows: each region with the material it asked for.
+            for g in crate::handlers::lumen_shell::regions_in(states) {
+                let rect = place(Rectangle::new((g.x, g.y).into(), (g.w, g.h).into()));
+                out.push(GlassRegion { rect, radius: g.radius as f64 * scale * k, material: g.material, alpha: g.alpha });
             }
             let rects = crate::handlers::background_effect::blur_rects(states);
-            let Some(bbox) = rects.iter().copied().reduce(|a, b| a.merge(b)) else {
+            if rects.is_empty() {
                 return;
-            };
-            let mut radius = rects.iter().map(|r| (r.loc.x - bbox.loc.x).max(bbox.loc.x + bbox.size.w - r.loc.x - r.size.w)).max().unwrap_or(0);
-            // KDE blur's "whole surface": the surface's own size, with our window corners.
-            let mut bbox = bbox;
-            if bbox.size.w >= crate::handlers::background_effect::WHOLE {
-                let size = states
-                    .data_map
-                    .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
-                    .and_then(|d| d.lock().unwrap().surface_size())
-                    .unwrap_or_default();
-                bbox = Rectangle::new((0, 0).into(), size);
-                radius = WINDOW_RADIUS as i32;
             }
-            let r = Rectangle::<i32, smithay::utils::Logical>::new(bbox.loc + at, bbox.size).to_f64().to_physical(scale);
-            let c = centre.to_f64();
-            let o = render_loc.to_f64();
-            let loc = Point::<f64, Physical>::from((c.x + (o.x + r.loc.x - c.x) * k, c.y + (o.y + r.loc.y - c.y) * k));
-            out.push((Rectangle::new(loc, (r.size.w * k, r.size.h * k).into()), radius as f64 * scale * k));
+            let surface_size = states
+                .data_map
+                .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                .and_then(|d| d.lock().unwrap().surface_size())
+                .unwrap_or_default();
+            // KDE blur's "whole surface": the surface's own size, with our window corners.
+            if rects.iter().any(|r| r.size.w >= crate::handlers::background_effect::WHOLE) {
+                let rect = place(Rectangle::from_size(surface_size));
+                out.push(GlassRegion { rect, radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0 });
+                return;
+            }
+            // GTK sends the union of every widget on glass (a rounded shape as a stack of rows).
+            // Each separate piece is its own glass: a pane inside the window (a sidebar) gets a
+            // real lens and rim, the whole window a shallow one.
+            for (bbox, radius) in crate::handlers::background_effect::pieces(&rects) {
+                let whole = bbox.size.w * 10 >= surface_size.w * 9 && bbox.size.h * 10 >= surface_size.h * 9;
+                let material = if whole { Material::WINDOW } else { Material::SIDEBAR };
+                out.push(GlassRegion { rect: place(bbox), radius: radius as f64 * scale * k, material, alpha: 1.0 });
+            }
         },
         |_, _, _| true,
     );
@@ -1155,9 +1159,8 @@ fn surface_blur_rects(
 /// A window's popups: their glass (the scene under them blurred, the window included), then them.
 fn draw_popups(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
     if let Some(tex) = &w.popup_backdrop {
-        for (r, radius) in &w.popup_blur {
-            let region = GlassRegion { rect: *r, radius: *radius, material: Material::WINDOW, alpha: 1.0 };
-            draw_glass_alpha(frame, tex, &programs.glass, &region, size, scale, w.alpha)?;
+        for region in &w.popup_blur {
+            draw_glass_alpha(frame, tex, &programs.glass, region, size, scale, w.alpha * region.alpha)?;
         }
     }
     let sc = Scale::from(scale);

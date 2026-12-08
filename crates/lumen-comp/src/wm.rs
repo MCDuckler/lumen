@@ -298,8 +298,14 @@ impl Lumen {
         if let Some(d) = self.x.display {
             c.env("DISPLAY", format!(":{d}"));
         }
-        if let Err(e) = c.spawn() {
-            tracing::warn!("spawn {cmd}: {e}");
+        match c.spawn() {
+            // Reaped on a thread of its own, or every launch would stay behind as a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(e) => tracing::warn!("spawn {cmd}: {e}"),
         }
     }
 

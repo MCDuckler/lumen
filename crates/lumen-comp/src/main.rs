@@ -444,7 +444,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         for cmd in &spawn {
-            launch(cmd, display);
+            if let Some(mut child) = launch(cmd, display) {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
         }
         if kept.is_empty() {
             return;

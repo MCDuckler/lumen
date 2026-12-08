@@ -43,6 +43,57 @@ pub fn blur_rects(s: &compositor::SurfaceData) -> Vec<Rectangle<i32, Logical>> {
         .collect()
 }
 
+/// The separate pieces of a region (rects that overlap or touch belong together), each as its
+/// bounding box and a corner radius read off how far its top and bottom rows are inset.
+pub fn pieces(rects: &[Rectangle<i32, Logical>]) -> Vec<(Rectangle<i32, Logical>, i32)> {
+    let n = rects.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let touch = |a: &Rectangle<i32, Logical>, b: &Rectangle<i32, Logical>| {
+        a.loc.x <= b.loc.x + b.size.w && b.loc.x <= a.loc.x + a.size.w && a.loc.y <= b.loc.y + b.size.h && b.loc.y <= a.loc.y + a.size.h
+    };
+    for i in 0..n {
+        for j in i + 1..n {
+            if touch(&rects[i], &rects[j]) {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                if a != b {
+                    parent[a] = b;
+                }
+            }
+        }
+    }
+    let mut groups: Vec<(usize, Vec<Rectangle<i32, Logical>>)> = Vec::new();
+    for i in 0..n {
+        let root = find(&mut parent, i);
+        match groups.iter_mut().find(|(r, _)| *r == root) {
+            Some((_, g)) => g.push(rects[i]),
+            None => groups.push((root, vec![rects[i]])),
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, g)| {
+            let bbox = g.iter().copied().reduce(|a, b| a.merge(b))?;
+            // Only rows in the top or bottom corner band say anything about the radius.
+            let band = (bbox.size.h / 2).min(64);
+            let radius = g
+                .iter()
+                .filter(|r| r.loc.y < bbox.loc.y + band || r.loc.y + r.size.h > bbox.loc.y + bbox.size.h - band)
+                .map(|r| (r.loc.x - bbox.loc.x).max(bbox.loc.x + bbox.size.w - r.loc.x - r.size.w))
+                .max()
+                .unwrap_or(0)
+                .min(band);
+            Some((bbox, radius))
+        })
+        .collect()
+}
+
 pub fn init(dh: &DisplayHandle) {
     dh.create_global::<Lumen, ExtBackgroundEffectManagerV1, _>(1, ());
 }
