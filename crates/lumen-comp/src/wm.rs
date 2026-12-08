@@ -345,6 +345,26 @@ impl Lumen {
         }
     }
 
+    /// Super+D (GNOME's Show Desktop): every window out of the way; pressed again (with nothing
+    /// opened since) they come back as they were.
+    pub fn toggle_desktop(&mut self) {
+        let mapped: Vec<WlSurface> = self.space.elements().filter_map(|w| w.wl_surface().map(|s| s.into_owned())).collect();
+        let restore = !self.desktop_shown.is_empty()
+            && mapped.is_empty()
+            && self.desktop_shown.iter().any(|s| self.minimized.iter().any(|(w, _)| w.wl_surface().as_deref() == Some(s)));
+        if restore {
+            for s in std::mem::take(&mut self.desktop_shown) {
+                self.unminimize(&s);
+            }
+            self.focus_top_window();
+        } else {
+            for s in &mapped {
+                self.minimize(s);
+            }
+            self.desktop_shown = mapped;
+        }
+    }
+
     /// Super+H: minimise every window of the focused app.
     pub fn hide_focused_app(&mut self) {
         let Some(surface) = self.focused_surface() else {

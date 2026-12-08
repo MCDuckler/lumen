@@ -42,6 +42,8 @@ enum Action {
     CycleApp(i32),
     HideOthers,
     QuitApp,
+    ShowDesktop,
+    ToggleMaximize,
 }
 
 impl Lumen {
@@ -279,6 +281,27 @@ impl Lumen {
                                 return FilterResult::Intercept(Action::Edit(a));
                             }
                         }
+                        // GNOME's own shortcuts.
+                        {
+                            use crate::snap::Snap;
+                            let gnome = match (sym, latin) {
+                                (_, Some(0x64)) if mods.logo && !mods.ctrl && !mods.alt && !mods.shift => Some(Action::ShowDesktop), // Super+D
+                                (0xffc1, _) if mods.alt && !mods.logo && !mods.ctrl => Some(Action::Close),                          // Alt+F4
+                                (0xffc7, _) if mods.alt && !mods.logo && !mods.ctrl => Some(Action::ToggleMaximize),                 // Alt+F10
+                                (0xffbf, _) if mods.alt && !mods.logo && !mods.ctrl => Some(Action::Launcher),                       // Alt+F2
+                                (0xff51, _) if mods.logo && !mods.ctrl && !mods.alt && !mods.shift => Some(Action::Tile(Some(Snap::Left))),
+                                (0xff53, _) if mods.logo && !mods.ctrl && !mods.alt && !mods.shift => Some(Action::Tile(Some(Snap::Right))),
+                                (0xff54, _) if mods.logo && !mods.ctrl && !mods.alt && !mods.shift => Some(Action::Tile(None)),     // Super+Down: restore
+                                (0xff61, _) if mods.shift && !mods.alt => Some(Action::Screenshot),                                  // Shift+Print
+                                (0xff61, _) if mods.alt => Some(Action::Screenshot),                                                 // Alt+Print
+                                (0xff61, _) => Some(Action::ScreenshotRegion),                                                       // Print
+                                (_, Some(0x60)) if mods.alt && !mods.logo && !mods.ctrl => Some(Action::CycleApp(if mods.shift { -1 } else { 1 })), // Alt+`
+                                _ => None,
+                            };
+                            if let Some(a) = gnome {
+                                return FilterResult::Intercept(a);
+                            }
+                        }
                         // Alt+Tab: the same app switcher as Super+Tab (letting go of Alt picks).
                         if mods.alt && !mods.logo && !mods.ctrl && (sym == 0xff09 || sym == 0xfe20) {
                             return FilterResult::Intercept(if mods.shift || sym == 0xfe20 { Action::SwitchPrev } else { Action::SwitchNext });
@@ -334,6 +357,14 @@ impl Lumen {
                     Some(Action::CycleApp(d)) => self.cycle_app_windows(d),
                     Some(Action::HideOthers) => self.hide_others(),
                     Some(Action::QuitApp) => self.quit_focused_app(),
+                    Some(Action::ShowDesktop) => self.toggle_desktop(),
+                    Some(Action::ToggleMaximize) => {
+                        if let Some(t) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
+                            let on = !t.current_state().states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized);
+                            let s = t.wl_surface().clone();
+                            self.set_maximized(&s, on);
+                        }
+                    }
                     Some(Action::Minimize) => self.minimize_focused(),
                     Some(Action::Hide) => self.hide_focused_app(),
                     Some(Action::Osd(job)) => self.osd_key(job),

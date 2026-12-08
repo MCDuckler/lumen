@@ -80,6 +80,8 @@ pub struct Lumen {
     pub closing: std::cell::RefCell<Vec<crate::closing::Closing>>,
     /// Minimised windows and where they were.
     pub minimized: Vec<(Window, Point<i32, Logical>)>,
+    /// Super+D: the windows it put away (bottom to top), to bring back on the next press.
+    pub desktop_shown: Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     /// Windows mapped so far, for cascading new ones.
     pub mapped_count: i32,
 
@@ -217,6 +219,7 @@ impl Lumen {
             closing: Default::default(),
             mapped_count: 0,
             minimized: Vec::new(),
+            desktop_shown: Vec::new(),
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
             cursor_override: None,
             fs_reveal: (false, false),
