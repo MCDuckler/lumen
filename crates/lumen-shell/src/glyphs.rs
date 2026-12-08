@@ -91,6 +91,21 @@ pub fn has(name: &str) -> bool {
 
 /// Draws glyph `name` (an 18 x 18 design) `size` logical px across, centred on (cx, cy), in
 /// `col` (its alpha applied when drawn).
+/// The glyph's white in `ink`, except inside <mask> (a mask's white is "show", not a colour:
+/// recoloured black, it hid the whole glyph with dark ink).
+fn recolour(svg: &str, ink: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(i) = rest.find("<mask") {
+        out.push_str(&rest[..i].replace("#fff", ink));
+        let end = rest[i..].find("</mask>").map(|j| i + j + "</mask>".len()).unwrap_or(rest.len());
+        out.push_str(&rest[i..end]);
+        rest = &rest[end..];
+    }
+    out.push_str(&rest.replace("#fff", ink));
+    out
+}
+
 pub fn draw(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, col: [f32; 4]) {
     let Some(&(key, svg)) = TABLE.iter().find(|(n, _)| *n == name) else { return };
     let px = (size * c.scale).round().max(1.0) as u32;
@@ -101,7 +116,7 @@ pub fn draw(c: &mut Canvas, name: &str, cx: f32, cy: f32, size: f32, col: [f32; 
             cache.clear();
         }
         let pm = cache.entry((key, px, rgb)).or_insert_with(|| {
-            let data = svg.replace("#fff", &format!("#{rgb:06x}"));
+            let data = recolour(svg, &format!("#{rgb:06x}"));
             let tree = resvg::usvg::Tree::from_data(data.as_bytes(), &resvg::usvg::Options::default()).ok()?;
             let mut pm = Pixmap::new(px, px)?;
             let k = px as f32 / 18.0;

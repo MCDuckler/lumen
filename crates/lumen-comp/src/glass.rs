@@ -500,6 +500,25 @@ impl Material {
         border: 0.0,
         frost: Frost::Light,
     };
+
+    /// macOS Tahoe's "Show menu bar background": a plain frosted strip, no lens, rim, sheen
+    /// line or shadow; dark or light from what is behind it.
+    pub const FLAT: Material = Material {
+        bezel: 0.0,
+        thickness: 0.0,
+        dispersion: 0.0,
+        magnify: 0.0,
+        tint: 0.30,
+        dark: -1.0,
+        saturation: 1.4,
+        grain: 0.0,
+        rim: 0.0,
+        rim_tint: 0.0,
+        flat_inner: 1.0,
+        shadow: 0.0,
+        border: 0.0,
+        frost: Frost::Full,
+    };
 }
 
 /// The wallpaper's most common colour, lifted for a dark panel (MacShell's menuBorderColor:

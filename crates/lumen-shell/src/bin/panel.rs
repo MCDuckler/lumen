@@ -1,5 +1,7 @@
-//! lumen-panel: the menu bar, laid out as MacShell's (https://github.com/0-ss/MacShell): a
-//! clear dark glass strip with white ink. Left: the logo. Right, in MacShell's order: tray
+//! lumen-panel: the menu bar, laid out as MacShell's (https://github.com/0-ss/MacShell). Its
+//! strip follows settings.conf `menu_bar`: `clear` (macOS Tahoe's default: no background, the
+//! ink turns dark over light backdrops), `tinted` (Tahoe's "Show menu bar background": a plain
+//! frosted strip) or `glass` (MacShell's refracting glass bar, always white ink). Left: the logo. Right, in MacShell's order: tray
 //! icons, Bluetooth, volume, keyboard layout, battery, notifications, Wi-Fi, search, Control
 //! Center, clock. A running screen recording adds its stop button left of the tray.
 
@@ -15,11 +17,35 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use lumen_shell::menubar::HEIGHT;
 
-/// MacShell's bar ink: white, and white at 62 % for secondary marks.
-const FG: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const FG2: [f32; 4] = [1.0, 1.0, 1.0, 0.62];
-/// Highlight behind a button whose popover is open.
-const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+/// The bar's ink: main marks, secondary marks, the highlight behind a button whose popover is
+/// open.
+#[derive(Clone, Copy, PartialEq)]
+struct Ink {
+    fg: [f32; 4],
+    fg2: [f32; 4],
+    hover: [f32; 4],
+}
+
+/// MacShell's: white, and white at 62 % for secondary marks.
+const WHITE: Ink = Ink { fg: [1.0, 1.0, 1.0, 1.0], fg2: [1.0, 1.0, 1.0, 0.62], hover: [1.0, 1.0, 1.0, 0.14] };
+/// macOS over a light backdrop: near-black.
+const BLACK: Ink = Ink { fg: [0.0, 0.0, 0.0, 0.85], fg2: [0.0, 0.0, 0.0, 0.42], hover: [0.0, 0.0, 0.0, 0.10] };
+
+/// What the strip behind the bar is (settings.conf `menu_bar`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Style {
+    Clear,
+    Tinted,
+    Glass,
+}
+
+fn style() -> Style {
+    match lumen_shell::localsend::setting("menu_bar").as_deref() {
+        Some("tinted") => Style::Tinted,
+        Some("glass") => Style::Glass,
+        _ => Style::Clear,
+    }
+}
 const GREEN: [f32; 4] = [0.188, 0.820, 0.345, 1.0];
 const RED: [f32; 4] = [1.0, 0.271, 0.227, 1.0];
 
@@ -70,6 +96,9 @@ struct Panel {
     slots: Vec<(f32, f32, Slot)>,
     /// The slot under the pointer (MacShell highlights the keyboard one on hover).
     hover: Option<Slot>,
+    style: Style,
+    /// The ink of the frame being drawn.
+    ink: Ink,
 }
 
 fn runtime() -> std::path::PathBuf {
@@ -155,7 +184,7 @@ fn unread() -> usize {
 
 /// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
 /// a coloured one as it is.
-fn tray_icon(img: &resvg::tiny_skia::Pixmap) -> resvg::tiny_skia::Pixmap {
+fn tray_icon(img: &resvg::tiny_skia::Pixmap, dark: bool) -> resvg::tiny_skia::Pixmap {
     let px = img.data();
     let (mut sat, mut n) = (0.0f32, 0.0f32);
     for p in px.chunks_exact(4).filter(|p| p[3] > 128) {
@@ -167,7 +196,7 @@ fn tray_icon(img: &resvg::tiny_skia::Pixmap) -> resvg::tiny_skia::Pixmap {
     let mut out = img.clone();
     if n > 0.0 && sat / n < 0.18 {
         for p in out.data_mut().chunks_exact_mut(4) {
-            let a = p[3];
+            let a = if dark { 0 } else { p[3] };
             p[0] = a;
             p[1] = a;
             p[2] = a;
@@ -178,8 +207,8 @@ fn tray_icon(img: &resvg::tiny_skia::Pixmap) -> resvg::tiny_skia::Pixmap {
 
 impl Panel {
     /// MacShell's highlight behind a button: its width less 2, the bar less 6, radius 6.
-    fn highlight(c: &mut Canvas, x0: f32, x1: f32, h: f32) {
-        c.rounded_rect(x0 + 1.0, 3.0, x1 - x0 - 2.0, h - 6.0, 6.0, HOVER);
+    fn highlight(&self, c: &mut Canvas, x0: f32, x1: f32, h: f32) {
+        c.rounded_rect(x0 + 1.0, 3.0, x1 - x0 - 2.0, h - 6.0, 6.0, self.ink.hover);
     }
 
     /// MacShell highlights a button while its popover is open (and the keyboard one on hover).
@@ -198,14 +227,14 @@ impl Panel {
         let pct = format!("{cap}%");
         let pw = self.regular.width(&pct, 12.0);
         let base = cy + self.regular.ascent(12.0) / 2.0 - 1.0;
-        c.text(&self.regular, &pct, x, base, 12.0, FG);
+        c.text(&self.regular, &pct, x, base, 12.0, self.ink.fg);
         let bx = x + pw + 5.0;
         let by = cy - 6.0;
-        c.ring_rect(bx, by, 22.0, 12.0, 3.5, FG2);
+        c.ring_rect(bx, by, 22.0, 12.0, 3.5, self.ink.fg2);
         let fill = ((22.0 - 3.0) * (cap as f32 / 100.0).min(1.0)).max(2.0);
-        let col = if charging { GREEN } else if cap <= 15 { RED } else { FG };
+        let col = if charging { GREEN } else if cap <= 15 { RED } else { self.ink.fg };
         c.rounded_rect(bx + 1.5, by + 1.5, fill, 9.0, 2.0, col);
-        c.rounded_rect(bx + 23.0, by + 4.0, 2.0, 4.0, 1.0, FG2);
+        c.rounded_rect(bx + 23.0, by + 4.0, 2.0, 4.0, 1.0, self.ink.fg2);
         if charging {
             glyphs::draw(c, "bolt", bx + 11.0, cy, 9.0, [0.067, 0.067, 0.067, 1.0]);
         }
@@ -229,11 +258,19 @@ impl Widget for Panel {
         (0, HEIGHT)
     }
 
-    fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, w: u32, h: u32) {
+    fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, w: u32, h: u32) {
+        // Light backdrop (the measure is the blurred scene under the bar): dark ink, as macOS.
+        // A little hysteresis so a backdrop near the threshold does not flicker.
+        let light = match shell.backdrop {
+            Some(l) if self.ink == BLACK => l >= 140,
+            Some(l) => l >= 165,
+            None => false,
+        };
+        self.ink = if self.style != Style::Glass && light { BLACK } else { WHITE };
         let h = h as f32;
         let cy = h / 2.0;
         // Left: the logo, 15 px in a 30 px slot at x 8.
-        glyphs::draw(c, "antifa", 8.0 + 15.0, cy, 15.0, FG);
+        glyphs::draw(c, "antifa", 8.0 + 15.0, cy, 15.0, self.ink.fg);
 
         // Right to left from 6 px in.
         self.slots.clear();
@@ -283,29 +320,29 @@ impl Widget for Panel {
         let slots = self.slots.clone();
         for (x0, x1, s) in slots {
             if self.open(s) {
-                Self::highlight(c, x0, x1, h);
+                self.highlight(c, x0, x1, h);
             }
             let mx = (x0 + x1) / 2.0;
             match s {
                 Slot::Clock => {
                     let base = cy + self.bold.ascent(14.0) / 2.0 - 0.5;
-                    c.text(&self.bold, &self.clock, x0 + 8.0, base, 14.0, FG);
+                    c.text(&self.bold, &self.clock, x0 + 8.0, base, 14.0, self.ink.fg);
                 }
-                Slot::Control => glyphs::draw(c, "cc", x0 + 7.0 + 8.0, cy, 16.0, FG),
-                Slot::Search => glyphs::draw(c, "search", mx, cy, 15.0, FG),
+                Slot::Control => glyphs::draw(c, "cc", x0 + 7.0 + 8.0, cy, 16.0, self.ink.fg),
+                Slot::Search => glyphs::draw(c, "search", mx, cy, 15.0, self.ink.fg),
                 Slot::Wifi => {
                     if self.wired && self.wifi.is_none() {
-                        glyphs::draw(c, "ethernet", mx, cy, 18.0, FG);
+                        glyphs::draw(c, "ethernet", mx, cy, 18.0, self.ink.fg);
                     } else {
                         let name = match self.wifi {
                             Some(q) => ["wifi_1", "wifi_2", "wifi_3"][((q as f32 / 34.0).ceil().clamp(1.0, 3.0) as usize) - 1],
                             None => "wifi_off",
                         };
-                        glyphs::draw(c, name, mx, cy, 18.0, if self.wifi.is_some() { FG } else { FG2 });
+                        glyphs::draw(c, name, mx, cy, 18.0, if self.wifi.is_some() { self.ink.fg } else { self.ink.fg2 });
                     }
                 }
                 Slot::Bell => {
-                    glyphs::draw(c, "bell", mx, cy, 16.0, if self.dnd { FG2 } else { FG });
+                    glyphs::draw(c, "bell", mx, cy, 16.0, if self.dnd { self.ink.fg2 } else { self.ink.fg });
                     if self.unread > 0 && !self.dnd {
                         c.circle(mx + 2.0 + 3.5, cy - 8.0 + 3.5, 3.5, RED);
                     }
@@ -319,8 +356,8 @@ impl Widget for Panel {
                     // MacShell thickens its 12 px label with a second copy 0.4 px aside.
                     let tw = self.bold.width(&self.layout.0, 12.0);
                     let base = cy + self.bold.ascent(12.0) / 2.0 - 1.0;
-                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0, base, 12.0, FG);
-                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0 + 0.4, base, 12.0, FG);
+                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0, base, 12.0, self.ink.fg);
+                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0 + 0.4, base, 12.0, self.ink.fg);
                 }
                 Slot::Volume => {
                     let level = match self.shown.volume {
@@ -336,31 +373,38 @@ impl Widget for Panel {
                         Some(_) => 0,
                         None => 3,
                     };
-                    glyphs::draw(c, &format!("speaker_{level}"), mx, cy, 18.0 * 1.1, FG);
+                    glyphs::draw(c, &format!("speaker_{level}"), mx, cy, 18.0 * 1.1, self.ink.fg);
                 }
                 Slot::Bluetooth => {
                     let lit = self.shown.bt.is_some_and(|(on, n)| on && n > 0);
-                    glyphs::draw(c, "bluetooth", mx, cy, 15.0, if lit { FG } else { FG2 });
+                    glyphs::draw(c, "bluetooth", mx, cy, 15.0, if lit { self.ink.fg } else { self.ink.fg2 });
                 }
                 Slot::Tray(i) => {
                     if let Some(item) = items.get(i) {
                         match &item.icon {
-                            Some(img) => c.image(&tray_icon(img), mx - 8.0, cy - 8.0, 16.0, 1.0),
+                            Some(img) => c.image(&tray_icon(img, self.ink == BLACK), mx - 8.0, cy - 8.0, 16.0, 1.0),
                             None => {
                                 let t: String = item.title.chars().take(1).collect::<String>().to_uppercase();
                                 let tw = self.bold.width(&t, 11.0);
-                                c.text(&self.bold, &t, mx - tw / 2.0, cy + 4.0, 11.0, FG);
+                                c.text(&self.bold, &t, mx - tw / 2.0, cy + 4.0, 11.0, self.ink.fg);
                             }
                         }
                     }
                 }
-                Slot::Record => glyphs::draw(c, "stoprec", mx, cy, 16.0, FG),
+                Slot::Record => glyphs::draw(c, "stoprec", mx, cy, 16.0, self.ink.fg),
             }
         }
     }
 
     fn glass(&self, _: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
-        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 0, material: Material::Bar, alpha: 1.0 }]
+        // Clear keeps a region that cannot be seen (0.1 %: a region at 0 is dropped before the
+        // blur, and the compositor measures the backdrop for the ink from that blur).
+        let (material, alpha) = match self.style {
+            Style::Clear => (Material::Flat, 0.001),
+            Style::Tinted => (Material::Flat, 1.0),
+            Style::Glass => (Material::Bar, 1.0),
+        };
+        vec![GlassRect { x: 0, y: 0, w: w as i32, h: h as i32, radius: 0, material, alpha }]
     }
 
     fn click(&mut self, x: f64, _y: f64, _shell: &ShellModel, _ctl: &Ctl) {
@@ -436,7 +480,10 @@ impl Widget for Panel {
         self.tray_seen = tv;
         self.recording = rec;
         self.shown = slow;
-        changed
+        let st = style();
+        let restyled = st != self.style;
+        self.style = st;
+        changed || restyled
     }
 }
 
@@ -477,5 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shown: Slow::default(),
         slots: Vec::new(),
         hover: None,
+        style: style(),
+        ink: WHITE,
     })
 }
