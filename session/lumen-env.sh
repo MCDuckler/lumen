@@ -26,3 +26,12 @@ export QT_QPA_PLATFORM="wayland;xcb"
 export ELECTRON_OZONE_PLATFORM_HINT=auto
 export _JAVA_AWT_WM_NONREPARENTING=1
 unset _qtct _cur
+# GTK 4 with Lumen's glass materials (~/IdeaProjects/lumen-gtk/build.sh), only while it matches
+# the system GTK's exact version: after a GTK update apps fall back to the stock library (plain
+# blur) until build.sh is run for the new version. GTK_LUMEN_GLASS_DISABLE=1 turns it off per app.
+_gtkv="$(readlink /usr/lib/libgtk-4.so.1 2>/dev/null)"
+_gtkv="${_gtkv#libgtk-4.so.1.}"
+if [ -n "$_gtkv" ] && [ -e "$HOME/.local/lib/lumen-gtk/$_gtkv/libgtk-4.so.1" ]; then
+  export LD_LIBRARY_PATH="$HOME/.local/lib/lumen-gtk/$_gtkv${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+unset _gtkv
