@@ -376,7 +376,12 @@ impl Lumen {
 
     pub fn next_layout(&mut self) {
         let keyboard = self.seat.get_keyboard().unwrap();
-        keyboard.with_xkb_state(self, |mut ctx| ctx.cycle_next_layout());
+        let idx = keyboard.with_xkb_state(self, |mut ctx| {
+            ctx.cycle_next_layout();
+            ctx.xkb().lock().unwrap().active_layout().0
+        });
+        let layouts = crate::state::gnome_layouts();
+        publish_layout(&self.socket_name, &layouts, idx as usize);
     }
 
     /// Super+drag: move the window under the pointer.
@@ -635,4 +640,13 @@ impl Lumen {
         }
         "other".into()
     }
+}
+
+/// Tells the menu bar the keyboard layouts and the active one:
+/// `$XDG_RUNTIME_DIR/lumen-layout-<socket>` holds e.g. "DE de,us" (active code, then all).
+pub fn publish_layout(socket: &std::ffi::OsStr, layouts: &str, active: usize) {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
+    let code = layouts.split(',').nth(active).unwrap_or("us").to_uppercase();
+    let p = std::path::PathBuf::from(dir).join(format!("lumen-layout-{}", socket.to_string_lossy()));
+    let _ = std::fs::write(p, format!("{code} {layouts}\n"));
 }

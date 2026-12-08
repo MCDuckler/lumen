@@ -1,5 +1,6 @@
 //! Lumen's shell clients: menu bar, dock, launcher, Control Center, notifications.
 
+pub mod glyphs;
 pub mod apple;
 pub mod apps;
 pub mod layer;

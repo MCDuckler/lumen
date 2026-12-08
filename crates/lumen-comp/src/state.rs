@@ -182,7 +182,7 @@ impl Lumen {
         let socket_name = Self::init_wayland_listener(display, event_loop);
         let loop_signal = event_loop.get_signal();
 
-        Self {
+        let s = Self {
             start_time,
             display_handle: dh,
             config,
@@ -256,7 +256,9 @@ impl Lumen {
             idle_lock_allowed: false,
             #[cfg(feature = "udev")]
             input_devices: Vec::new(),
-        }
+        };
+        crate::wm::publish_layout(&s.socket_name, &layouts, 0);
+        s
     }
 
     fn init_wayland_listener(display: Display<Lumen>, event_loop: &mut EventLoop<CalloopData>) -> OsString {
@@ -472,7 +474,7 @@ impl Lumen {
 }
 
 /// The xkb layouts of GNOME's input sources, comma-separated; empty when unset.
-fn gnome_layouts() -> String {
+pub fn gnome_layouts() -> String {
     let out = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.input-sources", "sources"])
         .output()

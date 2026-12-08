@@ -71,6 +71,7 @@ impl Lumen {
                 }
             }
             "logout" => self.loop_signal.stop(),
+            "next-layout" => self.next_layout(),
             other => tracing::warn!("unknown request {other:?}"),
         }
         self.queue_redraw();

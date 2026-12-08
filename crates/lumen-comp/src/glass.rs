@@ -470,7 +470,8 @@ impl Material {
         dispersion: 0.06 * 0.9 * 1.3,
         magnify: 0.05 * 0.9 * 1.6,
         tint: 0.42 * 0.6 * 0.55,
-        dark: -1.0,
+        // MacShell's bar is always dark glass with white ink.
+        dark: 1.0,
         saturation: 1.25,
         grain: 0.015 * 0.2,
         rim: 0.45,

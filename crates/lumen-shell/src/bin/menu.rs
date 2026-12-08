@@ -542,6 +542,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let entries = lumen_shell::sni::menu(&bus, &path);
         TrayAt { cx: args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0), title: args.get(4).cloned().unwrap_or_default(), bus, path, entries }
     });
+    // The menu bar has no app menus any more (MacShell-style bar, logo only on the left): only
+    // the dock's and the tray icons' menus remain.
+    if dock.is_none() && tray.is_none() {
+        return Ok(());
+    }
     // One menu at a time: a click on a title while its menu is open closes it.
     let Some(_guard) = lumen_shell::single::toggle("lumen-menu") else {
         return Ok(());

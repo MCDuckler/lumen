@@ -964,7 +964,7 @@ fn layers(renderer: &mut GlesRenderer, output: &Output, scale: f64, which: &[Lay
 /// Popovers that spring open (MacShell's Control Center): the surface grows out of its anchored
 /// top-right corner from 94 % with a little overshoot (ease-out-back, 1.5) and fades in, 520 ms.
 /// Done here on the GPU, so the client draws no extra frames for it.
-const POP_NAMESPACES: &[&str] = &["lumen-control", "lumen-calendar"];
+const POP_NAMESPACES: &[&str] = &["lumen-calendar"];
 const POP_SECS: f64 = 0.52;
 
 thread_local! {

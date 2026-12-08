@@ -323,8 +323,40 @@ pub fn glyph_for(icon: &str) -> Glyph {
 }
 
 impl Glyph {
+    /// MacShell's glyph for this one, where it has one.
+    fn mac(self) -> Option<&'static str> {
+        Some(match self {
+            Glyph::Wifi => "wifi_3",
+            Glyph::WifiLevel(s) => ["wifi_1", "wifi_2", "wifi_3"][((s as f32 / 34.0).ceil().clamp(1.0, 3.0) as usize) - 1],
+            Glyph::Wired => "ethernet",
+            Glyph::Bt => "bluetooth",
+            Glyph::Moon => "moon",
+            Glyph::Dark => "contrast",
+            Glyph::Bolt => "bolt",
+            Glyph::Sun => "sun_3",
+            Glyph::Speaker => "speaker_3",
+            Glyph::Mic => "mic",
+            Glyph::Power => "power",
+            Glyph::Restart => "restart",
+            Glyph::LogOut => "logout",
+            Glyph::NightShift => "nightshift",
+            Glyph::Airplane => "airplane",
+            Glyph::Record => "record",
+            Glyph::Gear => "gear",
+            Glyph::Lock => "lock",
+            Glyph::Headphones => "headphones",
+            Glyph::Gamepad => "gamepad",
+            Glyph::Device => "monitor",
+            _ => return None,
+        })
+    }
+
     pub fn draw(self, c: &mut Canvas, x: f32, y: f32, col: [f32; 4]) {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+        if let Some(name) = self.mac() {
+            lumen_shell::glyphs::draw(c, name, x, y, 18.0, col);
+            return;
+        }
         let dim = [col[0], col[1], col[2], col[3] * 0.3];
         match self {
             Glyph::Wifi | Glyph::WifiLevel(_) => {
@@ -565,6 +597,8 @@ fn start_media() -> Media {
 
 
 struct Control {
+    /// The panel's open and close (MacShell's: a 520 ms OutBack spring in, 150 ms OutCubic out).
+    anim: OpenAnim,
     /// Open windows (app id, title), to tell background apps from ones with a window.
     windows: Vec<(String, String)>,
     font: Font,
@@ -704,6 +738,110 @@ fn cc_font() -> Option<Font> {
     Font::load("Open Runde:semibold").or_else(|| Font::load("Geist:bold"))
 }
 
+/// MacShell's Control Center open and close: `openT` runs 0 -> 1 in 520 ms (OutBack, overshoot
+/// 1.5) and back in 150 ms (OutCubic). The panel scales 0.94 -> 1 about its top-right corner,
+/// fades in at 2.2x the pace, and starts out of focus.
+#[derive(Default)]
+struct OpenAnim {
+    opened: Option<std::time::Instant>,
+    /// When closing began, and openT then.
+    closing: Option<(std::time::Instant, f32)>,
+}
+
+impl OpenAnim {
+    fn slow() -> f32 {
+        std::env::var("LUMEN_ANIM_SLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0)
+    }
+
+    /// Starts the clock at the first frame drawn.
+    fn start(&mut self) {
+        if self.opened.is_none() {
+            self.opened = Some(std::time::Instant::now());
+        }
+    }
+
+    fn close(&mut self) {
+        if self.closing.is_none() {
+            self.closing = Some((std::time::Instant::now(), self.open_t()));
+        }
+    }
+
+    fn open_t(&self) -> f32 {
+        if let Some((at, from)) = self.closing {
+            let t = (at.elapsed().as_secs_f32() / (0.15 * Self::slow())).clamp(0.0, 1.0);
+            return from * (1.0 - t).powi(3);
+        }
+        let Some(at) = self.opened else { return 0.0 };
+        let t = (at.elapsed().as_secs_f32() / (0.52 * Self::slow())).clamp(0.0, 1.0);
+        // Qt's OutBack with overshoot s.
+        let (s, u) = (1.5f32, t - 1.0);
+        u * u * ((s + 1.0) * u + s) + 1.0
+    }
+
+    /// (scale, opacity, blur radius in logical px) now.
+    fn now(&self) -> (f32, f32, f32) {
+        let o = self.open_t();
+        let k = 0.94 + 0.06 * o.min(1.0);
+        let alpha = (o * 2.2).clamp(0.0, 1.0);
+        // MultiEffect blur 0.85 of blurMax 40.
+        let blur = (1.0 - o.min(1.0)).max(0.0).powf(1.4) * 0.85 * 40.0 * 0.5;
+        (k, alpha, blur)
+    }
+
+    fn running(&self) -> bool {
+        match (self.opened, self.closing) {
+            (_, Some((at, _))) => at.elapsed().as_secs_f32() < 0.15 * Self::slow(),
+            (Some(at), None) => at.elapsed().as_secs_f32() < 0.52 * Self::slow(),
+            (None, None) => true,
+        }
+    }
+
+    /// A glass rect moved with the panel: scaled about the top-right corner (W, 0).
+    fn rect(&self, r: GlassRect) -> GlassRect {
+        let (k, alpha, _) = self.now();
+        if k >= 0.9999 && alpha >= 0.999 {
+            return r;
+        }
+        let x0 = W - (W - r.x as f32) * k;
+        GlassRect {
+            x: x0.round() as i32,
+            y: (r.y as f32 * k).round() as i32,
+            w: (r.w as f32 * k).round() as i32,
+            h: (r.h as f32 * k).round() as i32,
+            radius: (r.radius as f32 * k).round() as u32,
+            material: r.material,
+            alpha: r.alpha * alpha,
+        }
+    }
+}
+
+/// The drawn panel scaled by `k` about its top-right corner, at `alpha`, blurred by about
+/// `blur` logical px (drawn small and scaled back up: cheap, and soft enough for a few frames).
+fn animate_canvas(c: &mut Canvas, k: f32, alpha: f32, blur: f32) {
+    use resvg::tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+    let (pw, ph) = (c.pixmap.width(), c.pixmap.height());
+    let src = c.pixmap.clone();
+    let d = (1.0 + blur * c.scale / 3.0).max(1.0);
+    let small = if d > 1.05 {
+        let (sw, sh) = (((pw as f32 / d).ceil() as u32).max(1), ((ph as f32 / d).ceil() as u32).max(1));
+        Pixmap::new(sw, sh).map(|mut p| {
+            let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+            p.draw_pixmap(0, 0, src.as_ref(), &paint, Transform::from_scale(1.0 / d, 1.0 / d), None);
+            (p, d)
+        })
+    } else {
+        None
+    };
+    c.pixmap.fill(resvg::tiny_skia::Color::TRANSPARENT);
+    let paint = PixmapPaint { opacity: alpha, quality: FilterQuality::Bilinear, ..Default::default() };
+    // About (pw, 0): x' = pw - (pw - x) * k.
+    let about = Transform::from_row(k, 0.0, 0.0, k, pw as f32 * (1.0 - k), 0.0);
+    match &small {
+        Some((p, d)) => c.pixmap.draw_pixmap(0, 0, p.as_ref(), &paint, about.pre_scale(*d, *d), None),
+        None => c.pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, about, None),
+    }
+}
+
 /// The slider knob (x, y, w, h, radius): MacShell's 21 x 14 rounded square, 27 x 17 held,
 /// popping in from half size with the hover spring.
 fn knob_rect(tx: f32, tw: f32, cy: f32, v: f32, k: f32, held: f32) -> (f32, f32, f32, f32, f32) {
@@ -770,318 +908,7 @@ fn tile_module(p: Part) -> Option<Module> {
 }
 
 impl Control {
-    fn hit(&self, x: f32, y: f32) -> Option<(Part, f32, f32, f32)> {
-        layout().into_iter().find(|&(_, px, py, pw, ph)| x >= px && x < px + pw && y >= py && y < py + ph).map(|(p, px, py, pw, _)| (p, px, py, pw))
-    }
-
-    /// MacShell's Now Playing tile (2x2, radius 34): the cover (52 px, radius 13) at the top
-    /// left, the title (13) and artist (12) under it at y 66, ⏮ ⏯ ⏭ (26 px glyphs in 32 x 30
-    /// cells) centred along the bottom; dimmed with nothing playing.
-    #[allow(clippy::too_many_arguments)]
-    fn now_playing(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, hover: f32, n: Option<&lumen_shell::mpris::NowPlaying>) {
-        if hover > 0.01 {
-            c.rounded_rect(x, y, w, h, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
-        }
-        let (ax, ay, side) = (x + 12.0, y + 12.0, 52.0);
-        let art = n.and_then(|n| n.art.clone());
-        if self.art.as_ref().map(|a| &a.0) != art.as_ref() {
-            let px = (side * c.scale) as u32;
-            self.art = art.map(|p| {
-                let img = lumen_shell::ui::load_icon(std::path::Path::new(&p), px);
-                (p, img)
-            });
-        }
-        match self.art.as_ref().and_then(|a| a.1.as_ref()) {
-            Some(img) => c.image_rounded(img, ax, ay, side, side, 13.0),
-            None => {
-                c.rounded_rect(ax, ay, side, side, 13.0, [1.0, 1.0, 1.0, 0.10]);
-                // a note, 22 px
-                let (cx, cy) = (ax + side / 2.0, ay + side / 2.0);
-                let col = [1.0, 1.0, 1.0, 0.62];
-                c.circle(cx - 4.5, cy + 6.0, 3.6, col);
-                c.circle(cx + 5.5, cy + 4.0, 3.6, col);
-                c.polyline(&[(cx - 1.2, cy + 6.0), (cx - 1.2, cy - 8.0), (cx + 8.8, cy - 10.0), (cx + 8.8, cy + 4.0)], 1.8, col);
-            }
-        }
-        let f = &self.bold;
-        let tw = w - 24.0;
-        let (title, artist) = match n {
-            Some(n) => (if n.title.is_empty() { n.identity.clone() } else { n.title.clone() }, n.artist.clone()),
-            None => ("Now Playing".to_string(), String::new()),
-        };
-        let fg = if n.is_some() { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.62] };
-        c.text(f, &fit(f, &title, 13.0, tw), x + 12.0, base(f, y + 66.0, 13.0), 13.0, fg);
-        if !artist.is_empty() {
-            c.text(f, &fit(f, &artist, 12.0, tw), x + 12.0, base(f, y + 66.0 + 16.25 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
-        }
-        // ⏮ ⏯ ⏭
-        let a = if n.is_some() { 1.0 } else { 0.4 };
-        let wh = [1.0, 1.0, 1.0, a];
-        let row_x = x + (w - MEDIA_ROW) / 2.0;
-        let cy = y + h - 38.0 + 15.0;
-        let bx = |i: f32| row_x + i * 34.0 + 16.0;
-        let k = 26.0 / 18.0;
-        let (px, nx, mx) = (bx(0.0), bx(2.0), bx(1.0));
-        let tri = |c: &mut Canvas, x0: f32, dir: f32| c.polygon(&[(x0, cy - 5.5 * k / 1.4), (x0, cy + 5.5 * k / 1.4), (x0 + dir * 7.5 * k / 1.4, cy)], wh);
-        tri(c, px + 1.0, -1.0);
-        tri(c, px + 8.5, -1.0);
-        let playing = n.is_some_and(|n| n.playing && n.can_pause);
-        if playing {
-            c.rounded_rect(mx - 6.5, cy - 8.5, 4.5, 17.0, 1.5, wh);
-            c.rounded_rect(mx + 2.0, cy - 8.5, 4.5, 17.0, 1.5, wh);
-        } else {
-            c.polygon(&[(mx - 6.0, cy - 9.5), (mx - 6.0, cy + 9.5), (mx + 9.5, cy)], wh);
-        }
-        tri(c, nx - 8.5, 1.0);
-        tri(c, nx - 1.0, 1.0);
-    }
-
-    /// MacShell's CCButton, wide (2x1): a 40 px round icon at x 12 (white with a blue glyph when
-    /// on, a grey disc when off), the name and state at x 62 (13 / 12 px, centred together); an
-    /// arrow fades in at the right edge while the pointer is over a tile with a page.
-    #[allow(clippy::too_many_arguments)]
-    fn tile(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph, title: &str, sub: &str, chevron: bool) {
-        let _ = held;
-        if hover > 0.01 {
-            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
-        }
-        let (cx, cy) = (x + 12.0 + 20.0, y + CELL_H / 2.0);
-        c.circle(cx, cy, 20.0, mix4([1.0, 1.0, 1.0, 0.16], [1.0, 1.0, 1.0, 1.0], on));
-        glyph_at(c, glyph, cx, cy, 1.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
-        let tx = x + 62.0;
-        let tw = w - (tx - x) - 12.0;
-        let f = &self.bold;
-        let (lh1, lh2) = (13.0 * 1.25, 12.0 * 1.25);
-        let top = y + (CELL_H - (lh1 + 1.0 + lh2)) / 2.0;
-        c.text(f, &fit(f, title, 13.0, tw), tx, base(f, top, 13.0), 13.0, [1.0, 1.0, 1.0, 1.0]);
-        c.text(f, &fit(f, sub, 12.0, tw), tx, base(f, top + lh1 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
-        // The arrow where it does not run into the text.
-        let room = tw - f.width(title, 13.0).max(f.width(sub, 12.0));
-        if chevron && hover > 0.01 && room > 18.0 {
-            chevron_at(c, x + w - 8.0 - 7.0, cy, 0.62 * hover);
-        }
-    }
-
-    /// MacShell's small (1x1) CCButton: the glyph alone (23 px), on the tile's glass; when on, the
-    /// whole tile turns white and the glyph blue.
-    #[allow(clippy::too_many_arguments)]
-    fn small(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph) {
-        let _ = held;
-        if on > 0.003 {
-            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, on]);
-        }
-        if hover > 0.01 {
-            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover * (1.0 - on)]);
-        }
-        glyph_at(c, glyph, x + w / 2.0, y + CELL_H / 2.0, 23.0 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
-    }
-
-    /// MacShell's CCPill: a 28 px glass pill with its label (12 px).
-    fn pill(&self, c: &mut Canvas, x: f32, y: f32, w: f32, hover: f32, label: &str) {
-        if hover > 0.01 {
-            c.rounded_rect(x, y, w, PILL_H, PILL_H / 2.0, [1.0, 1.0, 1.0, 0.04 * hover]);
-        }
-        let f = &self.bold;
-        let tw = f.width(label, 12.0);
-        c.text(f, label, x + (w - tw) / 2.0, base(f, y + (PILL_H - 15.0) / 2.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
-    }
-
-    /// MacShell's slider tile (radius 26): the name at x 14, y 8 (12 px), the slider below it at
-    /// x 12, y 28: a 4 px track with a 16 px glyph at each end. The knob, a rounded square,
-    /// springs in while the pointer is over the tile and turns to glass while held. Sound keeps a
-    /// round mute button at the right.
-    #[allow(clippy::too_many_arguments)]
-    fn slider(&self, c: &mut Canvas, part: Part, x: f32, y: f32, w: f32, title: &str, value: f32, held: f32, icon: Glyph, hover: f32, muted: bool) {
-        if hover > 0.01 {
-            c.rounded_rect(x, y, w, CELL_H, SLIDER_R, [1.0, 1.0, 1.0, 0.025 * hover]);
-        }
-        let f = &self.bold;
-        c.text(f, title, x + 14.0, base(f, y + 8.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
-        if hover > 0.01 {
-            chevron_at(c, x + w - 18.0, y + 16.0, 0.62 * hover);
-        }
-        let cy = y + TRACK_CY;
-        let sw = w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 };
-        let (tx, tw) = (x + TRACK_X, (sw - 28.0 - 26.0).max(1.0));
-        let v = value.clamp(0.0, 1.0);
-        c.rounded_rect(tx, cy - 2.0, tw, 4.0, 2.0, [1.0, 1.0, 1.0, 0.20]);
-        if v > 0.0 {
-            c.rounded_rect(tx, cy - 2.0, (tw * v).max(2.0), 4.0, 2.0, [1.0, 1.0, 1.0, 1.0]);
-        }
-        glyph_at(c, icon, x + 12.0 + 12.0, cy, 0.72, [1.0, 1.0, 1.0, 1.0]);
-        glyph_at(c, icon, x + 12.0 + sw - 12.0, cy, 0.9, [1.0, 1.0, 1.0, 0.62]);
-        if part == Part::Sound {
-            // the mute button: a flat round button, white with a blue glyph while muted
-            let (bx, by) = (x + w - 12.0 - 14.0, y + 28.0 + 14.0);
-            c.circle(bx, by, 14.0, if muted { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.16] });
-            glyph_at(c, Glyph::Speaker, bx + 1.5, by, 0.72, if muted { ACCENT } else { [1.0, 1.0, 1.0, 1.0] });
-        }
-        // The knob: 21 x 14 on hover, 27 x 17 while held (its glass comes from the compositor).
-        let k = hover.max(held).clamp(0.0, 1.3);
-        if k > 0.01 {
-            let (kx, ky, kw, kh, rad) = knob_rect(tx, tw, cy, v, k, held);
-            let a = (k * 1.6).min(1.0);
-            let solid = (1.0 - held * 1.4).max(0.0);
-            if solid > 0.0 {
-                c.rounded_rect(kx, ky, kw, kh, rad, [1.0, 1.0, 1.0, a * solid]);
-            }
-            if held > 0.02 {
-                // the track seen through the glass, and a sheen along the top
-                let ha = (held * 1.6).min(1.0);
-                c.rounded_rect(kx.max(tx), cy - 2.0, (tx + tw * v - kx.max(tx)).clamp(0.0, kw), 4.0, 2.0, [1.0, 1.0, 1.0, 0.9 * ha * 0.5]);
-                c.rounded_rect(kx, ky, kw, kh * 0.5, rad, [1.0, 1.0, 1.0, 0.12 * ha]);
-            }
-        }
-    }
-
-    /// Takes the newest status the worker has read, if any. Returns whether one came.
-    fn poll_status(&mut self) -> bool {
-        let mut got = false;
-        while let Ok((seq, st)) = self.worker.status.try_recv() {
-            self.st = st;
-            self.status_seq = seq;
-            got = true;
-        }
-        let seen = self.status_seq;
-        self.hold.retain(|h| h.2 > seen);
-        got
-    }
-
-    /// The slider value under x for a slider part at (px, pw).
-    fn frac(part: Part, x: f32, px: f32, pw: f32) -> f32 {
-        ((x - px - TRACK_X) / (pw - TRACK_X - track_r(part))).clamp(0.0, 1.0)
-    }
-
-    /// Sends a slider value to the system; returns the job's number.
-    fn set_slider(&self, part: Part, frac: f32) -> u64 {
-        match part {
-            Part::Brightness => match &self.st.backlight {
-                Some((_, max, dev)) => {
-                    // Never fully dark.
-                    let v = ((frac * *max as f32).round() as u32).max(max / 20).min(*max);
-                    set_brightness(dev, v)
-                }
-                None => 0,
-            },
-            Part::Sound => run_keyed("volume", &format!("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ {frac:.2}")),
-            _ => 0,
-        }
-    }
-
-    /// The value a slider part shows now.
-    fn slider_value(&self, part: Part) -> f32 {
-        let polled = match part {
-            Part::Brightness => self.st.backlight.as_ref().map(|(cur, max, _)| *cur as f32 / (*max).max(1) as f32).unwrap_or(1.0),
-            _ => {
-                if self.st.muted {
-                    0.0
-                } else {
-                    self.st.volume.unwrap_or(0.0)
-                }
-            }
-        };
-        self.shown(part, polled).clamp(0.0, 1.0)
-    }
-
-    /// The value a slider shows: the pointer's while dragged, then the released value until a
-    /// status read after it arrives, then the system's.
-    fn shown(&self, part: Part, polled: f32) -> f32 {
-        if self.pressed == Some(part) {
-            if let Some(d) = self.drag {
-                return d;
-            }
-        }
-        self.hold.iter().find(|h| h.0 == part && h.2 > self.status_seq).map(|h| h.1).unwrap_or(polled)
-    }
-
-    fn open_detail(&mut self, module: Module, from: (f32, f32, f32, f32)) {
-        let mut w = data::Want::default();
-        match module {
-            Module::Wifi => w.wifi = true,
-            Module::Bluetooth => w.bt = true,
-            Module::Sound => w.audio = true,
-            Module::Energy => w.background = true,
-            _ => {}
-        }
-        *self.reader.want.lock().unwrap() = w;
-        let _ = self.reader.poke.send(());
-        self.springs.snap(S_MORPH, 0.0);
-        self.detail = Some(Detail::new(module, from));
-    }
-
-    /// Night Shift is on now (by hand, or by its schedule at night).
-    fn night_on() -> bool {
-        match lumen_shell::localsend::setting("night_shift").as_deref() {
-            Some("on") => true,
-            Some("auto") => {
-                let h: u32 = chrono_hour();
-                !(7..21).contains(&h)
-            }
-            _ => false,
-        }
-    }
-
-    /// The bottom row's battery text.
-    fn battery_text(&self) -> (u8, String) {
-        let l = self.reader.lists.lock().unwrap();
-        match &l.battery {
-            Some(b) => {
-                let t = if b.time.is_empty() {
-                    format!("{}%", b.percent)
-                } else if b.state == "charging" {
-                    format!("{}% · full in {}", b.percent, b.time)
-                } else {
-                    format!("{}% · {}", b.percent, b.time)
-                };
-                (b.percent, t)
-            }
-            None => (100, "Power".into()),
-        }
-    }
-}
-
-const S_MORPH: u64 = 8_000;
-
-fn chrono_hour() -> u32 {
-    use chrono::Timelike;
-    chrono::Local::now().hour()
-}
-
-fn fit(font: &Font, text: &str, size: f32, max: f32) -> String {
-    if font.width(text, size) <= max {
-        return text.to_string();
-    }
-    let mut s = text.to_string();
-    while !s.is_empty() && font.width(&format!("{s}…"), size) > max {
-        s.pop();
-    }
-    format!("{s}…")
-}
-
-fn chevron_at(c: &mut Canvas, x: f32, y: f32, alpha: f32) {
-    c.polyline(&[(x - 3.0, y - 5.5), (x + 2.5, y), (x - 3.0, y + 5.5)], 1.9, [1.0, 1.0, 1.0, alpha]);
-}
-
-impl Widget for Control {
-    fn spec(&self) -> Spec {
-        Spec {
-            namespace: "lumen-control",
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::RIGHT,
-            margin: (36, 10, 0, 0),
-            exclusive_zone: -1,
-            keyboard: true,
-        }
-    }
-
-    fn size(&self, _shell: &ShellModel) -> (u32, u32) {
-        (W as u32, height() as u32)
-    }
-
-    /// Every tile, button and pill is its own glass (pressed ones shrink a little, as MacShell's
-    /// scale to 0.97); a held slider knob turns to glass; an open page is one panel growing out
-    /// of its tile while the grid's glass fades under it.
-    fn glass(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
+    fn glass_rects(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
         let m = if self.detail.is_some() { self.springs.peek(S_MORPH).clamp(0.0, 1.2) } else { 0.0 };
         let grid_a = (1.0 - m * 1.4).clamp(0.0, 1.0);
         let mut v = Vec::new();
@@ -1141,7 +968,7 @@ impl Widget for Control {
         v
     }
 
-    fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, _w: u32, h: u32) {
+    fn draw_grid(&mut self, c: &mut Canvas, shell: &ShellModel, _w: u32, h: u32) {
         self.windows = shell.toplevels.iter().map(|t| (t.app_id.to_lowercase(), t.title.to_lowercase())).collect();
         // Tests: LUMEN_CC_MORPH_LOOP opens and closes the Wi-Fi panel over and over.
         if std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() && !self.springs.moving() {
@@ -1394,6 +1221,329 @@ impl Widget for Control {
         }
     }
 
+    fn hit(&self, x: f32, y: f32) -> Option<(Part, f32, f32, f32)> {
+        layout().into_iter().find(|&(_, px, py, pw, ph)| x >= px && x < px + pw && y >= py && y < py + ph).map(|(p, px, py, pw, _)| (p, px, py, pw))
+    }
+
+    /// MacShell's Now Playing tile (2x2, radius 34): the cover (52 px, radius 13) at the top
+    /// left, the title (13) and artist (12) under it at y 66, ⏮ ⏯ ⏭ (26 px glyphs in 32 x 30
+    /// cells) centred along the bottom; dimmed with nothing playing.
+    #[allow(clippy::too_many_arguments)]
+    fn now_playing(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, hover: f32, n: Option<&lumen_shell::mpris::NowPlaying>) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, h, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let (ax, ay, side) = (x + 12.0, y + 12.0, 52.0);
+        let art = n.and_then(|n| n.art.clone());
+        if self.art.as_ref().map(|a| &a.0) != art.as_ref() {
+            let px = (side * c.scale) as u32;
+            self.art = art.map(|p| {
+                let img = lumen_shell::ui::load_icon(std::path::Path::new(&p), px);
+                (p, img)
+            });
+        }
+        match self.art.as_ref().and_then(|a| a.1.as_ref()) {
+            Some(img) => c.image_rounded(img, ax, ay, side, side, 13.0),
+            None => {
+                c.rounded_rect(ax, ay, side, side, 13.0, [1.0, 1.0, 1.0, 0.10]);
+                lumen_shell::glyphs::draw(c, "note", ax + side / 2.0, ay + side / 2.0, 22.0, [1.0, 1.0, 1.0, 0.62]);
+            }
+        }
+        let f = &self.bold;
+        let tw = w - 24.0;
+        let (title, artist) = match n {
+            Some(n) => (if n.title.is_empty() { n.identity.clone() } else { n.title.clone() }, n.artist.clone()),
+            None => ("Now Playing".to_string(), String::new()),
+        };
+        let fg = if n.is_some() { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.62] };
+        c.text(f, &fit(f, &title, 13.0, tw), x + 12.0, base(f, y + 66.0, 13.0), 13.0, fg);
+        if !artist.is_empty() {
+            c.text(f, &fit(f, &artist, 12.0, tw), x + 12.0, base(f, y + 66.0 + 16.25 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
+        }
+        // ⏮ ⏯ ⏭
+        let a = if n.is_some() { 1.0 } else { 0.4 };
+        let wh = [1.0, 1.0, 1.0, a];
+        let row_x = x + (w - MEDIA_ROW) / 2.0;
+        let cy = y + h - 38.0 + 15.0;
+        let bx = |i: f32| row_x + i * 34.0 + 16.0;
+        let playing = n.is_some_and(|n| n.playing && n.can_pause);
+        lumen_shell::glyphs::draw(c, "prev", bx(0.0), cy, 26.0, wh);
+        lumen_shell::glyphs::draw(c, if playing { "pause" } else { "play" }, bx(1.0), cy, 26.0, wh);
+        lumen_shell::glyphs::draw(c, "next", bx(2.0), cy, 26.0, wh);
+    }
+
+    /// MacShell's CCButton, wide (2x1): a 40 px round icon at x 12 (white with a blue glyph when
+    /// on, a grey disc when off), the name and state at x 62 (13 / 12 px, centred together); an
+    /// arrow fades in at the right edge while the pointer is over a tile with a page.
+    #[allow(clippy::too_many_arguments)]
+    fn tile(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph, title: &str, sub: &str, chevron: bool) {
+        let _ = held;
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let (cx, cy) = (x + 12.0 + 20.0, y + CELL_H / 2.0);
+        c.circle(cx, cy, 20.0, mix4([1.0, 1.0, 1.0, 0.16], [1.0, 1.0, 1.0, 1.0], on));
+        glyph_at(c, glyph, cx, cy, 40.0 * 0.46 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
+        let tx = x + 62.0;
+        let tw = w - (tx - x) - 12.0;
+        let f = &self.bold;
+        let (lh1, lh2) = (13.0 * 1.25, 12.0 * 1.25);
+        let top = y + (CELL_H - (lh1 + 1.0 + lh2)) / 2.0;
+        c.text(f, &fit(f, title, 13.0, tw), tx, base(f, top, 13.0), 13.0, [1.0, 1.0, 1.0, 1.0]);
+        c.text(f, &fit(f, sub, 12.0, tw), tx, base(f, top + lh1 + 1.0, 12.0), 12.0, [1.0, 1.0, 1.0, 0.62]);
+        // The arrow where it does not run into the text.
+        let room = tw - f.width(title, 13.0).max(f.width(sub, 12.0));
+        if chevron && hover > 0.01 && room > 18.0 {
+            chevron_at(c, x + w - 8.0 - 7.0, cy, 0.62 * hover);
+        }
+    }
+
+    /// MacShell's small (1x1) CCButton: the glyph alone (23 px), on the tile's glass; when on, the
+    /// whole tile turns white and the glyph blue.
+    #[allow(clippy::too_many_arguments)]
+    fn small(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph) {
+        let _ = held;
+        if on > 0.003 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, on]);
+        }
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover * (1.0 - on)]);
+        }
+        glyph_at(c, glyph, x + w / 2.0, y + CELL_H / 2.0, 23.0 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
+    }
+
+    /// MacShell's CCPill: a 28 px glass pill with its label (12 px).
+    fn pill(&self, c: &mut Canvas, x: f32, y: f32, w: f32, hover: f32, label: &str) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, PILL_H, PILL_H / 2.0, [1.0, 1.0, 1.0, 0.04 * hover]);
+        }
+        let f = &self.bold;
+        let tw = f.width(label, 12.0);
+        c.text(f, label, x + (w - tw) / 2.0, base(f, y + (PILL_H - 15.0) / 2.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// MacShell's slider tile (radius 26): the name at x 14, y 8 (12 px), the slider below it at
+    /// x 12, y 28: a 4 px track with a 16 px glyph at each end. The knob, a rounded square,
+    /// springs in while the pointer is over the tile and turns to glass while held. Sound keeps a
+    /// round mute button at the right.
+    #[allow(clippy::too_many_arguments)]
+    fn slider(&self, c: &mut Canvas, part: Part, x: f32, y: f32, w: f32, title: &str, value: f32, held: f32, icon: Glyph, hover: f32, muted: bool) {
+        if hover > 0.01 {
+            c.rounded_rect(x, y, w, CELL_H, SLIDER_R, [1.0, 1.0, 1.0, 0.025 * hover]);
+        }
+        let f = &self.bold;
+        c.text(f, title, x + 14.0, base(f, y + 8.0, 12.0), 12.0, [1.0, 1.0, 1.0, 1.0]);
+        if hover > 0.01 {
+            chevron_at(c, x + w - 18.0, y + 16.0, 0.62 * hover);
+        }
+        let cy = y + TRACK_CY;
+        let sw = w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 };
+        let (tx, tw) = (x + TRACK_X, (sw - 28.0 - 26.0).max(1.0));
+        let v = value.clamp(0.0, 1.0);
+        c.rounded_rect(tx, cy - 2.0, tw, 4.0, 2.0, [1.0, 1.0, 1.0, 0.20]);
+        if v > 0.0 {
+            c.rounded_rect(tx, cy - 2.0, (tw * v).max(2.0), 4.0, 2.0, [1.0, 1.0, 1.0, 1.0]);
+        }
+        let kind = if icon == Glyph::Sun { "sun" } else { "speaker" };
+        lumen_shell::glyphs::draw(c, &format!("{kind}_1"), x + 12.0 + 4.0 + 8.0, cy, 16.0, [1.0, 1.0, 1.0, 1.0]);
+        lumen_shell::glyphs::draw(c, &format!("{kind}_3"), x + 12.0 + sw - 20.0 + 8.0, cy, 16.0, [1.0, 1.0, 1.0, 0.62]);
+        if part == Part::Sound {
+            // the mute button: a flat round button, white with a blue glyph while muted
+            let (bx, by) = (x + w - 12.0 - 14.0, y + 28.0 + 14.0);
+            c.circle(bx, by, 14.0, if muted { [1.0, 1.0, 1.0, 1.0] } else { [1.0, 1.0, 1.0, 0.16] });
+            lumen_shell::glyphs::draw(c, if muted { "speaker_0" } else { "speaker_3" }, bx, by, 28.0 * 0.46, if muted { ACCENT } else { [1.0, 1.0, 1.0, 1.0] });
+        }
+        // The knob: 21 x 14 on hover, 27 x 17 while held (its glass comes from the compositor).
+        let k = hover.max(held).clamp(0.0, 1.3);
+        if k > 0.01 {
+            let (kx, ky, kw, kh, rad) = knob_rect(tx, tw, cy, v, k, held);
+            let a = (k * 1.6).min(1.0);
+            let solid = (1.0 - held * 1.4).max(0.0);
+            if solid > 0.0 {
+                c.rounded_rect(kx, ky, kw, kh, rad, [1.0, 1.0, 1.0, a * solid]);
+            }
+            if held > 0.02 {
+                // the track seen through the glass, and a sheen along the top
+                let ha = (held * 1.6).min(1.0);
+                c.rounded_rect(kx.max(tx), cy - 2.0, (tx + tw * v - kx.max(tx)).clamp(0.0, kw), 4.0, 2.0, [1.0, 1.0, 1.0, 0.9 * ha * 0.5]);
+                c.rounded_rect(kx, ky, kw, kh * 0.5, rad, [1.0, 1.0, 1.0, 0.12 * ha]);
+            }
+        }
+    }
+
+    /// Takes the newest status the worker has read, if any. Returns whether one came.
+    fn poll_status(&mut self) -> bool {
+        let mut got = false;
+        while let Ok((seq, st)) = self.worker.status.try_recv() {
+            self.st = st;
+            self.status_seq = seq;
+            got = true;
+        }
+        let seen = self.status_seq;
+        self.hold.retain(|h| h.2 > seen);
+        got
+    }
+
+    /// The slider value under x for a slider part at (px, pw).
+    fn frac(part: Part, x: f32, px: f32, pw: f32) -> f32 {
+        ((x - px - TRACK_X) / (pw - TRACK_X - track_r(part))).clamp(0.0, 1.0)
+    }
+
+    /// Sends a slider value to the system; returns the job's number.
+    fn set_slider(&self, part: Part, frac: f32) -> u64 {
+        match part {
+            Part::Brightness => match &self.st.backlight {
+                Some((_, max, dev)) => {
+                    // Never fully dark.
+                    let v = ((frac * *max as f32).round() as u32).max(max / 20).min(*max);
+                    set_brightness(dev, v)
+                }
+                None => 0,
+            },
+            Part::Sound => run_keyed("volume", &format!("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ {frac:.2}")),
+            _ => 0,
+        }
+    }
+
+    /// The value a slider part shows now.
+    fn slider_value(&self, part: Part) -> f32 {
+        let polled = match part {
+            Part::Brightness => self.st.backlight.as_ref().map(|(cur, max, _)| *cur as f32 / (*max).max(1) as f32).unwrap_or(1.0),
+            _ => {
+                if self.st.muted {
+                    0.0
+                } else {
+                    self.st.volume.unwrap_or(0.0)
+                }
+            }
+        };
+        self.shown(part, polled).clamp(0.0, 1.0)
+    }
+
+    /// The value a slider shows: the pointer's while dragged, then the released value until a
+    /// status read after it arrives, then the system's.
+    fn shown(&self, part: Part, polled: f32) -> f32 {
+        if self.pressed == Some(part) {
+            if let Some(d) = self.drag {
+                return d;
+            }
+        }
+        self.hold.iter().find(|h| h.0 == part && h.2 > self.status_seq).map(|h| h.1).unwrap_or(polled)
+    }
+
+    fn open_detail(&mut self, module: Module, from: (f32, f32, f32, f32)) {
+        let mut w = data::Want::default();
+        match module {
+            Module::Wifi => w.wifi = true,
+            Module::Bluetooth => w.bt = true,
+            Module::Sound => w.audio = true,
+            Module::Energy => w.background = true,
+            _ => {}
+        }
+        *self.reader.want.lock().unwrap() = w;
+        let _ = self.reader.poke.send(());
+        self.springs.snap(S_MORPH, 0.0);
+        self.detail = Some(Detail::new(module, from));
+    }
+
+    /// Night Shift is on now (by hand, or by its schedule at night).
+    fn night_on() -> bool {
+        match lumen_shell::localsend::setting("night_shift").as_deref() {
+            Some("on") => true,
+            Some("auto") => {
+                let h: u32 = chrono_hour();
+                !(7..21).contains(&h)
+            }
+            _ => false,
+        }
+    }
+
+    /// The bottom row's battery text.
+    fn battery_text(&self) -> (u8, String) {
+        let l = self.reader.lists.lock().unwrap();
+        match &l.battery {
+            Some(b) => {
+                let t = if b.time.is_empty() {
+                    format!("{}%", b.percent)
+                } else if b.state == "charging" {
+                    format!("{}% · full in {}", b.percent, b.time)
+                } else {
+                    format!("{}% · {}", b.percent, b.time)
+                };
+                (b.percent, t)
+            }
+            None => (100, "Power".into()),
+        }
+    }
+}
+
+const S_MORPH: u64 = 8_000;
+
+fn chrono_hour() -> u32 {
+    use chrono::Timelike;
+    chrono::Local::now().hour()
+}
+
+fn fit(font: &Font, text: &str, size: f32, max: f32) -> String {
+    if font.width(text, size) <= max {
+        return text.to_string();
+    }
+    let mut s = text.to_string();
+    while !s.is_empty() && font.width(&format!("{s}…"), size) > max {
+        s.pop();
+    }
+    format!("{s}…")
+}
+
+fn chevron_at(c: &mut Canvas, x: f32, y: f32, alpha: f32) {
+    c.polyline(&[(x - 3.0, y - 5.5), (x + 2.5, y), (x - 3.0, y + 5.5)], 1.9, [1.0, 1.0, 1.0, alpha]);
+}
+
+impl Widget for Control {
+    fn spec(&self) -> Spec {
+        Spec {
+            namespace: "lumen-control",
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::RIGHT,
+            margin: (36, 10, 0, 0),
+            exclusive_zone: -1,
+            keyboard: true,
+        }
+    }
+
+    fn size(&self, _shell: &ShellModel) -> (u32, u32) {
+        (W as u32, height() as u32)
+    }
+
+    /// Every tile, button and pill is its own glass (pressed ones shrink a little, as MacShell's
+    /// scale to 0.97); a held slider knob turns to glass; an open page is one panel growing out
+    /// of its tile while the grid's glass fades under it.
+    fn glass(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
+        self.glass_rects(shell, w, h).into_iter().map(|r| self.anim.rect(r)).filter(|r| r.alpha > 0.0).collect()
+    }
+
+    fn damage(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        if self.anim.running() {
+            None
+        } else {
+            self.damage.clone()
+        }
+    }
+
+    fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, w: u32, h: u32) {
+        self.anim.start();
+        self.draw_grid(c, shell, w, h);
+        let (k, alpha, blur) = self.anim.now();
+        if k < 0.9999 || alpha < 0.999 || blur > 0.3 {
+            animate_canvas(c, k, alpha, blur);
+        }
+    }
+
+    fn leave(&mut self) -> bool {
+        self.anim.close();
+        true
+    }
+
     fn hover(&mut self, pos: Option<(f64, f64)>, _shell: &ShellModel) -> bool {
         let h = height();
         if self.detail.as_ref().is_some_and(|d| !d.closing) {
@@ -1485,12 +1635,9 @@ impl Widget for Control {
         }
     }
 
-    fn damage(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
-        self.damage.clone()
-    }
 
     fn animating(&self) -> bool {
-        std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
+        self.anim.running() || std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
     }
 
     fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
@@ -1746,6 +1893,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     lumen_shell::single::debug("lumen-control: first status in (or timed out)");
     let mut control = Control {
+        anim: OpenAnim::default(),
         windows: Vec::new(),
         font,
         bold,
@@ -1774,16 +1922,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         detail: None,
         chip_hover: None,
     };
-    // Tests: LUMEN_CC_OPEN=wifi|bt|sound|display|energy|timers|power opens that detail.
-    if let Some(m) = std::env::var("LUMEN_CC_OPEN").ok().and_then(|s| Module::from_name(&s)) {
-        control.open_detail(m, (PAD, PAD, W - 2.0 * PAD, CELL_H));
+    // `--page wifi|bt|sound|…` (the menu bar's Wi-Fi, Bluetooth and volume buttons) opens on
+    // that page; tests: LUMEN_CC_OPEN does the same.
+    let args: Vec<String> = std::env::args().collect();
+    let page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1).cloned()).or_else(|| std::env::var("LUMEN_CC_OPEN").ok());
+    if let Some(m) = page.and_then(|s| Module::from_name(&s)) {
+        // Grown out of its own tile.
+        let from = layout().into_iter().find(|p| tile_module(p.0) == Some(m)).map(|p| (p.1, p.2, p.3, p.4)).unwrap_or((PAD, PAD, W - 2.0 * PAD, CELL_H));
+        control.open_detail(m, from);
         if let (Some(d), Some(px)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_SCROLL").ok().and_then(|v| v.parse::<f32>().ok())) {
             d.scroll = px;
         }
         if let (Some(d), Ok(name)) = (control.detail.as_mut(), std::env::var("LUMEN_CC_BUSY")) {
             d.busy = Some((name, std::time::Instant::now(), false));
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        if std::env::var_os("LUMEN_CC_OPEN").is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
     }
     layer::run(control)
 }

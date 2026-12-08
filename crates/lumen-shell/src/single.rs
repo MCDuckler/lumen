@@ -56,6 +56,19 @@ pub fn toggle(name: &str) -> Option<Guard> {
     Some(Guard(Some(lock)))
 }
 
+/// True while an instance of popover `name` runs on this display.
+pub fn is_open(name: &str) -> bool {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return false;
+    };
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default().replace('/', "_");
+    let Ok(pid) = std::fs::read_to_string(dir.join(format!("{name}-{display}.pid"))) else {
+        return false;
+    };
+    let comm = std::fs::read_to_string(format!("/proc/{}/comm", pid.trim())).unwrap_or_default();
+    !comm.trim().is_empty() && name.starts_with(comm.trim())
+}
+
 /// Prints `msg` when LUMEN_SHELL_DEBUG is set.
 pub fn debug(msg: &str) {
     if std::env::var_os("LUMEN_SHELL_DEBUG").is_some() {

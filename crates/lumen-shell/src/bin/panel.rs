@@ -1,47 +1,79 @@
-//! lumen-panel: a macOS-style menu bar on glass.
+//! lumen-panel: the menu bar, laid out as MacShell's (https://github.com/0-ss/MacShell): a
+//! clear dark glass strip with white ink. Left: the logo. Right, in MacShell's order: tray
+//! icons, Bluetooth, volume, keyboard layout, battery, notifications, Wi-Fi, search, Control
+//! Center, clock. A running screen recording adds its stop button left of the tray.
+
+use std::sync::{Arc, Mutex};
 
 use lumen_protocols::client::lumen_glass_v1::Material;
 use lumen_shell::{
-    apps::{self, App},
+    glyphs,
     layer::{self, Ctl, GlassRect, ShellModel, Spec, Widget},
     ui::{Canvas, Font},
 };
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
-use lumen_shell::menubar::{self, HEIGHT, TEXT};
+use lumen_shell::menubar::HEIGHT;
+
+/// MacShell's bar ink: white, and white at 62 % for secondary marks.
+const FG: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const FG2: [f32; 4] = [1.0, 1.0, 1.0, 0.62];
+/// Highlight behind a button whose popover is open.
+const HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+const GREEN: [f32; 4] = [0.188, 0.820, 0.345, 1.0];
+const RED: [f32; 4] = [1.0, 0.271, 0.227, 1.0];
+
+/// What a slot in the bar does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Slot {
+    Tray(usize),
+    Record,
+    Bluetooth,
+    Volume,
+    Keyboard,
+    Battery,
+    Bell,
+    Wifi,
+    Search,
+    Control,
+    Clock,
+}
+
+/// Status read off the UI thread (each of these runs a command).
+#[derive(Default, Clone, PartialEq)]
+struct Slow {
+    /// Volume 0..1 and mute.
+    volume: Option<(f32, bool)>,
+    /// Bluetooth: powered, connected devices.
+    bt: Option<(bool, u32)>,
+}
 
 struct Panel {
     regular: Font,
     bold: Font,
-    apps: Vec<App>,
     clock: String,
     battery: Option<(u32, bool)>,
-    /// Where the Control Center button was drawn (x range, logical px).
-    cc: (f32, f32),
-    hover_cc: bool,
-    /// Where the clock was drawn.
-    clock_x: (f32, f32),
-    /// The titles as last drawn.
-    titles: Vec<(String, bool, f32, f32)>,
-    /// Dark text over a light backdrop (macOS does the same).
-    dark: bool,
-    springs: lumen_shell::liquid::Springs,
-    /// Tray icons (menu-bar extras), and where each was drawn: (x0, x1, index).
     tray: lumen_shell::sni::Tray,
     tray_seen: u64,
-    tray_x: Vec<(f32, f32, usize)>,
-    /// A screen recording runs: a stop button in the bar, and where it is.
     recording: bool,
-    rec_x: (f32, f32),
-    /// Focus (Do Not Disturb) is on: a moon in the bar.
-    focus: bool,
-    /// A Control Center timer runs: minutes left on the soonest.
-    timer: Option<u32>,
-    /// Wi-Fi link quality 0..100 (None: no wireless link).
+    /// Wi-Fi link quality 0..100 (None: no wireless link); a wired link instead.
     wifi: Option<u8>,
-    wifi_x: (f32, f32),
-    /// The Spotlight-style search button (opens Activities).
-    search_x: (f32, f32),
+    wired: bool,
+    /// Keyboard layout code and how many there are.
+    layout: (String, usize),
+    /// Notifications: unread count and Focus (do not disturb).
+    unread: usize,
+    dnd: bool,
+    slow: Arc<Mutex<Slow>>,
+    shown: Slow,
+    /// Where each slot was drawn: (x0, x1, slot).
+    slots: Vec<(f32, f32, Slot)>,
+    /// The slot under the pointer (MacShell highlights the keyboard one on hover).
+    hover: Option<Slot>,
+}
+
+fn runtime() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default()
 }
 
 /// Link quality of the first wireless interface, from /proc/net/wireless (cheap, no D-Bus).
@@ -52,36 +84,20 @@ fn wifi() -> Option<u8> {
     Some(((q / 70.0) * 100.0).clamp(0.0, 100.0) as u8)
 }
 
-/// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
-/// a coloured one as it is.
-fn tray_icon(img: &resvg::tiny_skia::Pixmap, ink: [f32; 4]) -> resvg::tiny_skia::Pixmap {
-    let px = img.data();
-    let (mut sat, mut n) = (0.0f32, 0.0f32);
-    for p in px.chunks_exact(4).filter(|p| p[3] > 128) {
-        let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
-        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-        sat += if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
-        n += 1.0;
-    }
-    let mut out = img.clone();
-    if n > 0.0 && sat / n < 0.18 {
-        for p in out.data_mut().chunks_exact_mut(4) {
-            let a = p[3] as f32 / 255.0 * ink[3];
-            p[0] = (ink[0] * a * 255.0) as u8;
-            p[1] = (ink[1] * a * 255.0) as u8;
-            p[2] = (ink[2] * a * 255.0) as u8;
-            p[3] = (a * 255.0) as u8;
-        }
-    }
-    out
+/// A wired link is up (an interface with a carrier that is not wireless, virtual or loopback).
+fn wired() -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/net") else { return false };
+    dir.flatten().any(|e| {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        !p.join("wireless").exists()
+            && p.join("device").exists()
+            && name != "lo"
+            && std::fs::read_to_string(p.join("operstate")).is_ok_and(|s| s.trim() == "up")
+    })
 }
 
-/// The bar's ink at `k` (0 = white, 1 = near black) and alpha `a`.
-fn ink(k: f32, a: f32) -> [f32; 4] {
-    let v = 1.0 - 0.92 * k;
-    [v, v, v, a]
-}
-
+/// "Tue 8 Dec  17:05", MacShell's default (date shown, 24 h).
 fn clock() -> String {
     chrono::Local::now().format("%a %-d %b  %H:%M").to_string()
 }
@@ -100,22 +116,100 @@ fn battery() -> Option<(u32, bool)> {
     None
 }
 
+/// The compositor's keyboard layouts: (active code, how many).
+fn layout() -> (String, usize) {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let t = std::fs::read_to_string(runtime().join(format!("lumen-layout-{display}"))).unwrap_or_default();
+    let mut it = t.split_whitespace();
+    let code = it.next().unwrap_or("").to_string();
+    let n = it.next().map(|l| l.split(',').count()).unwrap_or(0);
+    (code, n)
+}
+
+fn sh(cmd: &str) -> String {
+    std::process::Command::new("sh").args(["-c", cmd]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// Reads volume and Bluetooth every two seconds on a thread.
+fn poll_slow(out: Arc<Mutex<Slow>>) {
+    std::thread::spawn(move || loop {
+        let v = sh("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null");
+        let volume = v.split_whitespace().nth(1).and_then(|n| n.parse::<f32>().ok()).map(|n| (n, v.contains("MUTED")));
+        let show = sh("bluetoothctl show 2>/dev/null");
+        let bt = (!show.is_empty()).then(|| {
+            let on = show.contains("Powered: yes");
+            let n = if on { sh("bluetoothctl devices Connected 2>/dev/null").lines().filter(|l| l.starts_with("Device")).count() as u32 } else { 0 };
+            (on, n)
+        });
+        *out.lock().unwrap() = Slow { volume, bt };
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    });
+}
+
+/// Notifications received since the bell was last opened.
+fn unread() -> usize {
+    let total = lumen_shell::history::load().len();
+    let seen: usize = std::fs::read_to_string(runtime().join("lumen-notifications-seen")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    total.saturating_sub(seen.min(total))
+}
+
+/// A monochrome icon (most tray icons) is drawn in the bar's ink, as macOS template images;
+/// a coloured one as it is.
+fn tray_icon(img: &resvg::tiny_skia::Pixmap) -> resvg::tiny_skia::Pixmap {
+    let px = img.data();
+    let (mut sat, mut n) = (0.0f32, 0.0f32);
+    for p in px.chunks_exact(4).filter(|p| p[3] > 128) {
+        let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        sat += if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        n += 1.0;
+    }
+    let mut out = img.clone();
+    if n > 0.0 && sat / n < 0.18 {
+        for p in out.data_mut().chunks_exact_mut(4) {
+            let a = p[3];
+            p[0] = a;
+            p[1] = a;
+            p[2] = a;
+        }
+    }
+    out
+}
+
 impl Panel {
-    fn app_name(&self, shell: &ShellModel) -> String {
-        match shell.active() {
-            Some(t) => apps::for_app_id(&self.apps, &t.app_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| apps::pretty(&t.app_id)),
-            None => "Lumen".into(),
+    /// MacShell's highlight behind a button: its width less 2, the bar less 6, radius 6.
+    fn highlight(c: &mut Canvas, x0: f32, x1: f32, h: f32) {
+        c.rounded_rect(x0 + 1.0, 3.0, x1 - x0 - 2.0, h - 6.0, 6.0, HOVER);
+    }
+
+    /// MacShell highlights a button while its popover is open (and the keyboard one on hover).
+    fn open(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Control => lumen_shell::single::is_open("lumen-control"),
+            Slot::Clock => lumen_shell::single::is_open("lumen-calendar"),
+            Slot::Keyboard => self.hover == Some(Slot::Keyboard),
+            _ => false,
         }
     }
 
-    /// Text with a faint shadow (dark under light text, light under dark) so it reads on any
-    /// wallpaper.
-    fn label(c: &mut Canvas, font: &Font, text: &str, x: f32, y: f32, alpha: f32, k: f32) -> f32 {
-        let shadow = 1.0 - k;
-        c.text(font, text, x, y + 0.6, TEXT, [1.0 - shadow, 1.0 - shadow, 1.0 - shadow, (0.28 - 0.1 * k) * alpha]);
-        c.text(font, text, x, y, TEXT, ink(k, alpha))
+    /// MacShell's battery: the percentage (12 px), a 22 x 12 outline with a nub, filled to the
+    /// charge (green while charging, red at 15 % and below), a bolt while charging.
+    fn draw_battery(&self, c: &mut Canvas, x: f32, cy: f32, cap: u32, charging: bool) -> f32 {
+        let pct = format!("{cap}%");
+        let pw = self.regular.width(&pct, 12.0);
+        let base = cy + self.regular.ascent(12.0) / 2.0 - 1.0;
+        c.text(&self.regular, &pct, x, base, 12.0, FG);
+        let bx = x + pw + 5.0;
+        let by = cy - 6.0;
+        c.ring_rect(bx, by, 22.0, 12.0, 3.5, FG2);
+        let fill = ((22.0 - 3.0) * (cap as f32 / 100.0).min(1.0)).max(2.0);
+        let col = if charging { GREEN } else if cap <= 15 { RED } else { FG };
+        c.rounded_rect(bx + 1.5, by + 1.5, fill, 9.0, 2.0, col);
+        c.rounded_rect(bx + 23.0, by + 4.0, 2.0, 4.0, 1.0, FG2);
+        if charging {
+            glyphs::draw(c, "bolt", bx + 11.0, cy, 9.0, [0.067, 0.067, 0.067, 1.0]);
+        }
+        pw + 5.0 + 25.0
     }
 }
 
@@ -135,132 +229,133 @@ impl Widget for Panel {
         (0, HEIGHT)
     }
 
-    fn draw(&mut self, c: &mut Canvas, shell: &ShellModel, w: u32, h: u32) {
-        let base = h as f32 / 2.0 + TEXT * 0.36;
-        // Hysteresis, so a mid-grey backdrop does not flicker between the two.
-        if let Some(l) = shell.backdrop {
-            if self.dark && l < 150 {
-                self.dark = false;
-            } else if !self.dark && l > 172 {
-                self.dark = true;
-            }
+    fn draw(&mut self, c: &mut Canvas, _shell: &ShellModel, w: u32, h: u32) {
+        let h = h as f32;
+        let cy = h / 2.0;
+        // Left: the logo, 15 px in a 30 px slot at x 8.
+        glyphs::draw(c, "antifa", 8.0 + 15.0, cy, 15.0, FG);
+
+        // Right to left from 6 px in.
+        self.slots.clear();
+        let mut rx = w as f32 - 6.0;
+        let slot = |rx: &mut f32, width: f32, s: Slot| {
+            *rx -= width;
+            (*rx, *rx + width, s)
+        };
+        // Clock: 14 px Open Runde Semibold, 8 px each side.
+        let cw = self.bold.width(&self.clock, 14.0);
+        let sl = slot(&mut rx, cw + 16.0, Slot::Clock);
+        self.slots.push(sl);
+        // Control Center: the glyph at x 7.
+        let sl = slot(&mut rx, 30.0, Slot::Control);
+        self.slots.push(sl);
+        let sl = slot(&mut rx, 28.0, Slot::Search);
+        self.slots.push(sl);
+        let sl = slot(&mut rx, 28.0, Slot::Wifi);
+        self.slots.push(sl);
+        let sl = slot(&mut rx, 28.0, Slot::Bell);
+        self.slots.push(sl);
+        if let Some((cap, _)) = self.battery {
+            let pw = self.regular.width(&format!("{cap}%"), 12.0);
+            let sl = slot(&mut rx, pw + 5.0 + 25.0 + 14.0, Slot::Battery);
+            self.slots.push(sl);
         }
-        self.springs.frame();
-        let k = self.springs.get(1, self.dark as u8 as f32).clamp(0.0, 1.0);
-        let fg = ink(k, 1.0);
-        // Logo: a lit ring, the Lumen mark.
-        c.ring(22.0, h as f32 / 2.0, 6.0, 1.8, fg);
-        c.circle(22.0, h as f32 / 2.0, 2.0, fg);
-        let name = self.app_name(shell);
-        self.titles = menubar::titles(&self.regular, &self.bold, &name);
-        for (label, bold, x, _) in &self.titles {
-            let font = if *bold { &self.bold } else { &self.regular };
-            Self::label(c, font, label, *x, base, 1.0, k);
+        if self.layout.1 > 1 {
+            let sl = slot(&mut rx, 34.0, Slot::Keyboard);
+            self.slots.push(sl);
         }
-        // Right side: battery, clock.
-        let mut rx = w as f32 - 16.0;
-        let cw = self.regular.width(&self.clock, TEXT * c.scale) / c.scale;
-        rx -= cw;
-        self.clock_x = (rx - 6.0, rx + cw + 6.0);
-        Self::label(c, &self.regular, &self.clock, rx, base, 1.0, k);
-        // Control Center: two stacked toggle pills.
-        rx -= 34.0;
-        self.cc = (rx - 6.0, rx + 24.0);
-        if self.hover_cc {
-            c.liquid_button(rx - 6.0, 3.0, 30.0, h as f32 - 6.0, 8.0, 1.0, 0.0);
+        let sl = slot(&mut rx, 28.0, Slot::Volume);
+        self.slots.push(sl);
+        if self.shown.bt.is_some() {
+            let sl = slot(&mut rx, 26.0, Slot::Bluetooth);
+            self.slots.push(sl);
         }
-        let cy = h as f32 / 2.0;
-        for (k, on_left) in [(-1.0f32, true), (1.0, false)] {
-            let y = cy + k * 3.6 - 2.6;
-            c.rounded_rect(rx, y, 18.0, 5.2, 2.6, ink(k, 0.95));
-            let kx = if on_left { rx + 1.0 } else { rx + 18.0 - 6.2 };
-            c.circle(kx + 2.6, y + 2.6, 1.6, ink(1.0 - k, 0.55));
-        }
-        rx -= 4.0;
-        // Spotlight: a magnifier (opens Activities and its search).
-        rx -= 24.0;
-        self.search_x = (rx - 2.0, rx + 22.0);
-        {
-            let (cx, cy) = (rx + 9.5, h as f32 / 2.0 - 1.5);
-            c.ring(cx, cy, 5.2, 1.7, fg);
-            c.polyline(&[(cx + 3.9, cy + 3.9), (cx + 7.6, cy + 7.6)], 2.0, fg);
-        }
-        // Wi-Fi: three arcs over a dot, lit by signal; outlined only without a link.
-        rx -= 26.0;
-        self.wifi_x = (rx - 2.0, rx + 24.0);
-        {
-            let (cx, cy) = (rx + 11.0, h as f32 / 2.0 + 5.5);
-            let (a0, a1) = (-2.36, -0.785);
-            let lit = |i: u8| match self.wifi {
-                Some(q) => q >= [0u8, 34, 67][i as usize],
-                None => false,
-            };
-            c.circle(cx, cy, 1.7, if self.wifi.is_some() { fg } else { ink(k, 0.4) });
-            for (i, r) in [(0u8, 5.0f32), (1, 9.0), (2, 13.0)] {
-                c.arc(cx, cy, r, a0, a1, 2.1, if lit(i) { fg } else { ink(k, 0.3) });
-            }
-        }
-        rx -= 6.0;
-        // Menu-bar extras (tray icons), left of Control Center.
-        self.tray_x.clear();
         let items = self.tray.items.lock().unwrap().clone();
-        for (i, item) in items.iter().enumerate().rev() {
-            rx -= 26.0;
-            self.tray_x.push((rx - 2.0, rx + 22.0, i));
-            match &item.icon {
-                Some(img) => c.image(&tray_icon(img, fg), rx + 2.0, h as f32 / 2.0 - 9.0, 18.0, 1.0),
-                None => {
-                    let t: String = item.title.chars().take(1).collect::<String>().to_uppercase();
-                    c.circle(rx + 11.0, h as f32 / 2.0, 8.0, ink(k, 0.3));
-                    let tw = self.bold.width(&t, 11.0 * c.scale) / c.scale;
-                    Self::label(c, &self.bold, &t, rx + 11.0 - tw / 2.0, base - 1.0, 0.95, k);
-                }
-            }
+        for i in (0..items.len()).rev() {
+            let sl = slot(&mut rx, 26.0, Slot::Tray(i));
+            self.slots.push(sl);
         }
-        if !items.is_empty() {
-            rx -= 4.0;
-        }
-        // A running timer: a small stopwatch and the minutes left.
-        if let Some(m) = self.timer {
-            let t = format!("{m}m");
-            let tw = self.regular.width(&t, TEXT * c.scale) / c.scale;
-            rx -= 22.0 + tw;
-            let (cx, cy) = (rx + 8.0, h as f32 / 2.0 + 0.5);
-            c.ring(cx, cy, 6.0, 1.5, fg);
-            c.polyline(&[(cx, cy), (cx, cy - 3.5)], 1.5, fg);
-            c.rounded_rect(cx - 2.0, cy - 9.0, 4.0, 1.6, 0.8, fg);
-            Self::label(c, &self.regular, &t, rx + 18.0, base, 1.0, k);
-            rx -= 4.0;
-        }
-        // Focus: a crescent moon.
-        if self.focus {
-            rx -= 24.0;
-            c.polygon(&crescent(rx + 11.0, h as f32 / 2.0, 7.0), fg);
-            rx -= 2.0;
-        }
-        // Screen recording: macOS's stop button (a square in a circle).
-        self.rec_x = (0.0, 0.0);
         if self.recording {
-            rx -= 26.0;
-            let (cx, cy) = (rx + 11.0, h as f32 / 2.0);
-            c.ring(cx, cy, 7.5, 1.6, fg);
-            c.rounded_rect(cx - 3.2, cy - 3.2, 6.4, 6.4, 1.2, fg);
-            self.rec_x = (rx - 2.0, rx + 24.0);
-            rx -= 4.0;
+            let sl = slot(&mut rx, 28.0, Slot::Record);
+            self.slots.push(sl);
         }
-        if let Some((cap, charging)) = self.battery {
-            rx -= 34.0;
-            let (bx, by, bw, bh) = (rx, h as f32 / 2.0 - 6.0, 24.0, 12.0);
-            c.rounded_rect(bx, by, bw, bh, 3.5, ink(k, 0.45));
-            c.rounded_rect(bx + 1.2, by + 1.2, bw - 2.4, bh - 2.4, 2.5, ink(1.0 - k, 0.35));
-            let fill = (bw - 4.0) * cap as f32 / 100.0;
-            let col = if cap <= 15 && !charging { [1.0, 0.27, 0.23, 1.0] } else { fg };
-            c.rounded_rect(bx + 2.0, by + 2.0, fill, bh - 4.0, 1.8, col);
-            c.rounded_rect(bx + bw + 1.0, by + 4.0, 1.8, 4.0, 0.9, ink(k, 0.45));
-            let pct = format!("{cap}%");
-            let pw = self.regular.width(&pct, TEXT * c.scale) / c.scale;
-            rx -= pw + 8.0;
-            Self::label(c, &self.regular, &pct, rx, base, 0.92, k);
+
+        let slots = self.slots.clone();
+        for (x0, x1, s) in slots {
+            if self.open(s) {
+                Self::highlight(c, x0, x1, h);
+            }
+            let mx = (x0 + x1) / 2.0;
+            match s {
+                Slot::Clock => {
+                    let base = cy + self.bold.ascent(14.0) / 2.0 - 0.5;
+                    c.text(&self.bold, &self.clock, x0 + 8.0, base, 14.0, FG);
+                }
+                Slot::Control => glyphs::draw(c, "cc", x0 + 7.0 + 8.0, cy, 16.0, FG),
+                Slot::Search => glyphs::draw(c, "search", mx, cy, 15.0, FG),
+                Slot::Wifi => {
+                    if self.wired && self.wifi.is_none() {
+                        glyphs::draw(c, "ethernet", mx, cy, 18.0, FG);
+                    } else {
+                        let name = match self.wifi {
+                            Some(q) => ["wifi_1", "wifi_2", "wifi_3"][((q as f32 / 34.0).ceil().clamp(1.0, 3.0) as usize) - 1],
+                            None => "wifi_off",
+                        };
+                        glyphs::draw(c, name, mx, cy, 18.0, if self.wifi.is_some() { FG } else { FG2 });
+                    }
+                }
+                Slot::Bell => {
+                    glyphs::draw(c, "bell", mx, cy, 16.0, if self.dnd { FG2 } else { FG });
+                    if self.unread > 0 && !self.dnd {
+                        c.circle(mx + 2.0 + 3.5, cy - 8.0 + 3.5, 3.5, RED);
+                    }
+                }
+                Slot::Battery => {
+                    if let Some((cap, charging)) = self.battery {
+                        self.draw_battery(c, x0 + 7.0, cy, cap, charging);
+                    }
+                }
+                Slot::Keyboard => {
+                    // MacShell thickens its 12 px label with a second copy 0.4 px aside.
+                    let tw = self.bold.width(&self.layout.0, 12.0);
+                    let base = cy + self.bold.ascent(12.0) / 2.0 - 1.0;
+                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0, base, 12.0, FG);
+                    c.text(&self.bold, &self.layout.0, mx - tw / 2.0 + 0.4, base, 12.0, FG);
+                }
+                Slot::Volume => {
+                    let level = match self.shown.volume {
+                        Some((v, muted)) if !muted && v > 0.001 => {
+                            if v < 0.34 {
+                                1
+                            } else if v < 0.67 {
+                                2
+                            } else {
+                                3
+                            }
+                        }
+                        Some(_) => 0,
+                        None => 3,
+                    };
+                    glyphs::draw(c, &format!("speaker_{level}"), mx, cy, 18.0 * 1.1, FG);
+                }
+                Slot::Bluetooth => {
+                    let lit = self.shown.bt.is_some_and(|(on, n)| on && n > 0);
+                    glyphs::draw(c, "bluetooth", mx, cy, 15.0, if lit { FG } else { FG2 });
+                }
+                Slot::Tray(i) => {
+                    if let Some(item) = items.get(i) {
+                        match &item.icon {
+                            Some(img) => c.image(&tray_icon(img), mx - 8.0, cy - 8.0, 16.0, 1.0),
+                            None => {
+                                let t: String = item.title.chars().take(1).collect::<String>().to_uppercase();
+                                let tw = self.bold.width(&t, 11.0);
+                                c.text(&self.bold, &t, mx - tw / 2.0, cy + 4.0, 11.0, FG);
+                            }
+                        }
+                    }
+                }
+                Slot::Record => glyphs::draw(c, "stoprec", mx, cy, 16.0, FG),
+            }
         }
     }
 
@@ -269,63 +364,78 @@ impl Widget for Panel {
     }
 
     fn click(&mut self, x: f64, _y: f64, _shell: &ShellModel, _ctl: &Ctl) {
-        lumen_shell::single::debug(&format!("panel: click at x={x:.0}"));
         let x = x as f32;
-        if self.recording && x >= self.rec_x.0 && x <= self.rec_x.1 {
-            // The compositor stops when the flag goes.
-            let flag = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join("lumen-recording");
-            let _ = std::fs::remove_file(flag);
-            self.recording = false;
-        } else if let Some(&(x0, x1, i)) = self.tray_x.iter().find(|(a, b, _)| x >= *a && x <= *b) {
-            self.tray_click(i, (x0 + x1) / 2.0);
-        } else if x >= self.cc.0 && x <= self.cc.1 || x >= self.wifi_x.0 && x <= self.wifi_x.1 {
-            lumen_shell::single::spawn_sibling("lumen-control", &[]);
-        } else if x >= self.search_x.0 && x <= self.search_x.1 {
-            let p = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("lumen-request");
-            let _ = std::fs::write(p, "activities");
-        } else if x >= self.clock_x.0 && x <= self.clock_x.1 {
-            lumen_shell::single::spawn_sibling("lumen-calendar", &[]);
-        } else if let Some(i) = menubar::title_at(&self.titles, x) {
-            lumen_shell::single::spawn_sibling("lumen-menu", &[&i.to_string()]);
+        let Some(&(x0, x1, s)) = self.slots.iter().find(|(a, b, _)| x >= *a && x < *b) else { return };
+        lumen_shell::single::debug(&format!("panel: click {s:?}"));
+        let request = |word: &str| {
+            let _ = std::fs::write(runtime().join("lumen-request"), word);
+        };
+        match s {
+            Slot::Record => {
+                // The compositor stops when the flag goes.
+                let _ = std::fs::remove_file(runtime().join("lumen-recording"));
+                self.recording = false;
+            }
+            Slot::Tray(i) => self.tray_click(i, (x0 + x1) / 2.0),
+            Slot::Bluetooth => lumen_shell::single::spawn_sibling("lumen-control", &["--page", "bt"]),
+            Slot::Volume => lumen_shell::single::spawn_sibling("lumen-control", &["--page", "sound"]),
+            Slot::Wifi => lumen_shell::single::spawn_sibling("lumen-control", &["--page", "wifi"]),
+            Slot::Keyboard => request("next-layout"),
+            Slot::Battery | Slot::Control => lumen_shell::single::spawn_sibling("lumen-control", &[]),
+            Slot::Search => request("activities"),
+            Slot::Bell => {
+                let _ = std::fs::write(runtime().join("lumen-notifications-seen"), lumen_shell::history::load().len().to_string());
+                self.unread = 0;
+                lumen_shell::single::spawn_sibling("lumen-calendar", &[]);
+            }
+            Slot::Clock => lumen_shell::single::spawn_sibling("lumen-calendar", &[]),
         }
     }
 
     fn right_click(&mut self, x: f64, _y: f64, _shell: &ShellModel, _ctl: &Ctl) {
         let x = x as f32;
-        if let Some(&(x0, x1, i)) = self.tray_x.iter().find(|(a, b, _)| x >= *a && x <= *b) {
+        if let Some(&(x0, x1, Slot::Tray(i))) = self.slots.iter().find(|(a, b, _)| x >= *a && x < *b) {
             self.tray_click(i, (x0 + x1) / 2.0);
         }
     }
 
+    fn scroll(&mut self, dy: f64, _shell: &ShellModel) -> bool {
+        // Over the speaker: volume up and down in 3 % steps, as MacShell.
+        if self.hover == Some(Slot::Volume) {
+            let step = if dy < 0.0 { "3%+" } else { "3%-" };
+            let _ = std::process::Command::new("wpctl").args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", step]).spawn();
+            return true;
+        }
+        false
+    }
+
     fn hover(&mut self, pos: Option<(f64, f64)>, _shell: &ShellModel) -> bool {
-        let on = pos.is_some_and(|(x, _)| (x as f32) >= self.cc.0 && (x as f32) <= self.cc.1);
-        let changed = on != self.hover_cc;
-        self.hover_cc = on;
+        let now = pos.and_then(|(x, _)| self.slots.iter().find(|(a, b, _)| (x as f32) >= *a && (x as f32) < *b).map(|s| s.2));
+        let changed = now != self.hover && (now == Some(Slot::Keyboard) || self.hover == Some(Slot::Keyboard));
+        self.hover = now;
         changed
     }
 
-    fn animating(&self) -> bool {
-        self.springs.moving()
-    }
-
     fn tick(&mut self) -> bool {
-        let (c, b) = (clock(), battery());
         let tv = self.tray.version.load(std::sync::atomic::Ordering::Relaxed);
-        let rec = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join("lumen-recording").exists();
-        let changed = c != self.clock || b != self.battery || tv != self.tray_seen || rec != self.recording;
-        self.recording = rec;
-        let focus = lumen_shell::localsend::setting("focus").as_deref() == Some("on");
-        let changed = changed || focus != self.focus;
-        self.focus = focus;
-        let timer = ["media", "sleep", "off"].iter().filter_map(|k| timer_left(k)).min();
-        let changed = changed || timer != self.timer;
-        self.timer = timer;
-        let wf = wifi();
-        let changed = changed || wf.map(|q| q / 34) != self.wifi.map(|q| q / 34);
-        self.wifi = wf;
+        let rec = runtime().join("lumen-recording").exists();
+        let slow = self.slow.lock().unwrap().clone();
+        let next = (clock(), battery(), wifi(), wired(), layout(), unread(), lumen_shell::localsend::setting("focus").as_deref() == Some("on"));
+        let wifi_bucket = |q: Option<u8>| q.map(|q| q / 34);
+        let changed = next.0 != self.clock
+            || next.1 != self.battery
+            || wifi_bucket(next.2) != wifi_bucket(self.wifi)
+            || next.3 != self.wired
+            || next.4 != self.layout
+            || next.5 != self.unread
+            || next.6 != self.dnd
+            || tv != self.tray_seen
+            || rec != self.recording
+            || slow != self.shown;
+        (self.clock, self.battery, self.wifi, self.wired, self.layout, self.unread, self.dnd) = next;
         self.tray_seen = tv;
-        self.clock = c;
-        self.battery = b;
+        self.recording = rec;
+        self.shown = slow;
         changed
     }
 }
@@ -345,55 +455,27 @@ impl Panel {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // macOS's menu titles read heavier than a plain regular: Inter Medium matches them.
-    let regular = Font::load("Geist:medium").or_else(|| Font::load("Geist")).ok_or("no font for Geist")?;
-    let bold = Font::load("Geist:bold").ok_or("no bold font")?;
-    layer::run(Panel { regular, bold, apps: apps::all(), clock: clock(), battery: battery(), cc: (0.0, 0.0), hover_cc: false, clock_x: (0.0, 0.0), titles: Vec::new(), dark: false, springs: Default::default(), tray: lumen_shell::sni::Tray::start(), tray_seen: 0, tray_x: Vec::new(), recording: false, rec_x: (0.0, 0.0), focus: false, timer: None, wifi: wifi(), wifi_x: (0.0, 0.0), search_x: (0.0, 0.0) })
-}
-
-/// Minutes left on a Control Center timer ($XDG_RUNTIME_DIR/lumen-timer-KIND holds its end).
-fn timer_left(kind: &str) -> Option<u32> {
-    let p = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(format!("lumen-timer-{kind}"));
-    let end: u64 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    (end > now).then(|| ((end - now) as f64 / 60.0).ceil() as u32)
-}
-
-/// A crescent moon centred at (x, y), radius r: the outer circle's left side and the edge of a
-/// circle bitten out of its top right.
-fn crescent(x: f32, y: f32, r: f32) -> Vec<(f32, f32)> {
-    let (bx, by, br) = (x + r * 0.55, y - r * 0.45, r * 0.85);
-    // Where the two circles cross, by stepping round the outer one.
-    let inside = |px: f32, py: f32| (px - bx).powi(2) + (py - by).powi(2) < br * br;
-    let n = 96;
-    let pt = |i: usize| {
-        let a = std::f32::consts::TAU * i as f32 / n as f32;
-        (x + r * a.cos(), y + r * a.sin())
-    };
-    let mut pts: Vec<(f32, f32)> = Vec::new();
-    // Outer arc: the points not bitten, in order starting just after the bite.
-    let start = (0..n).find(|&i| inside(pt(i).0, pt(i).1) && !inside(pt((i + 1) % n).0, pt((i + 1) % n).1)).unwrap_or(0) + 1;
-    for k in 0..n {
-        let p = pt((start + k) % n);
-        if inside(p.0, p.1) {
-            break;
-        }
-        pts.push(p);
-    }
-    let (first, last) = (*pts.first().unwrap_or(&(x, y)), *pts.last().unwrap_or(&(x, y)));
-    // Back along the bite, from the last outer point to the first.
-    let ang = |p: (f32, f32)| (p.1 - by).atan2(p.0 - bx);
-    let (a0, mut a1) = (ang(last), ang(first));
-    // The bite's edge inside the moon runs the short way round (through the moon's middle).
-    while a1 > a0 {
-        a1 -= std::f32::consts::TAU;
-    }
-    if a0 - a1 > std::f32::consts::PI {
-        a1 += std::f32::consts::TAU;
-    }
-    for i in 1..24 {
-        let a = a0 + (a1 - a0) * i as f32 / 24.0;
-        pts.push((bx + br * a.cos(), by + br * a.sin()));
-    }
-    pts
+    // MacShell's faces: Open Runde for the battery, Open Runde Semibold for the clock.
+    let regular = Font::load("Open Runde").or_else(|| Font::load("Geist:medium")).ok_or("no font for the bar")?;
+    let bold = Font::load("Open Runde:semibold").or_else(|| Font::load("Geist:bold")).ok_or("no bold font")?;
+    let slow = Arc::new(Mutex::new(Slow::default()));
+    poll_slow(slow.clone());
+    layer::run(Panel {
+        regular,
+        bold,
+        clock: clock(),
+        battery: battery(),
+        tray: lumen_shell::sni::Tray::start(),
+        tray_seen: 0,
+        recording: false,
+        wifi: wifi(),
+        wired: wired(),
+        layout: layout(),
+        unread: unread(),
+        dnd: false,
+        slow,
+        shown: Slow::default(),
+        slots: Vec::new(),
+        hover: None,
+    })
 }
