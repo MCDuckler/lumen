@@ -629,6 +629,7 @@ impl Pipeline {
                 }
             }
         }
+        draw_screen_corners(&mut frame, self.programs.as_ref().unwrap(), size, transform, state.settings.current.screen_corners as f64 * scale)?;
         if !state.draw_cursor || state.capture_pending {
             draw_pointer(&mut frame, pointer, scale)?;
             let _ = frame.finish()?;
@@ -1165,6 +1166,35 @@ fn draw_popups(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs,
         if !geo.is_empty() {
             e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[])?;
         }
+    }
+    Ok(())
+}
+
+/// The display's rounded black corners (`screen_corners` in settings, logical px; 0 = square).
+fn draw_screen_corners(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, size: Size<i32, Physical>, transform: Transform, radius: f64) -> Result<(), GlesError> {
+    let r = radius.round() as i32;
+    if r <= 0 {
+        return Ok(());
+    }
+    // The frame's own coordinates are the output's, before its transform.
+    let size = transform.transform_size(size);
+    let rf = r as f32;
+    for (x, y, centre) in [
+        (0, 0, [rf, rf]),
+        (size.w - r, 0, [0.0, rf]),
+        (0, size.h - r, [rf, 0.0]),
+        (size.w - r, size.h - r, [0.0, 0.0]),
+    ] {
+        let dest = Rectangle::<i32, Physical>::new((x, y).into(), (r, r).into());
+        frame.render_pixel_shader_to(
+            &programs.screen_corner,
+            Rectangle::from_size(dest.size.to_f64().to_logical(1.0).to_buffer(1.0, Transform::Normal)),
+            dest,
+            dest.size.to_logical(1).to_buffer(1, Transform::Normal),
+            Some(&[Rectangle::from_size(dest.size)]),
+            1.0,
+            &[Uniform::new("u_centre", centre), Uniform::new("u_radius", rf)],
+        )?;
     }
     Ok(())
 }

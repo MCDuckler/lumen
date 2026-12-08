@@ -230,7 +230,28 @@ void main() {
 }
 "#;
 
+/// A black screen corner: drawn in an r x r square, black outside the circle around `u_centre`
+/// (the square's inner corner), antialiased over one pixel.
+pub const SCREEN_CORNER: &str = r#"
+precision mediump float;
+varying vec2 v_coords;
+uniform vec2 size;
+uniform float alpha;
+uniform vec2 u_centre;
+uniform float u_radius;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+
+void main() {
+    float d = length(v_coords * size - u_centre) - u_radius;
+    float a = clamp(d + 0.5, 0.0, 1.0) * alpha;
+    gl_FragColor = vec4(0.0, 0.0, 0.0, a);
+}
+"#;
+
 pub struct Programs {
+    pub screen_corner: GlesPixelProgram,
     pub window_clip: GlesTexProgram,
     pub window_shadow: GlesPixelProgram,
     pub down: GlesTexProgram,
@@ -266,7 +287,9 @@ impl Programs {
             UniformName::new("u_layers", UniformType::_4f),
             UniformName::new("u_offset", UniformType::_1f),
         ];
+        let corner = [UniformName::new("u_centre", UniformType::_2f), UniformName::new("u_radius", UniformType::_1f)];
         Ok(Self {
+            screen_corner: renderer.compile_custom_pixel_shader(SCREEN_CORNER, &corner)?,
             window_clip: renderer.compile_custom_texture_shader(WINDOW_CLIP, &clip)?,
             window_shadow: renderer.compile_custom_pixel_shader(WINDOW_SHADOW, &shadow)?,
             down: renderer.compile_custom_texture_shader(KAWASE_DOWN, &kawase)?,

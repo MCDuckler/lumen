@@ -428,7 +428,12 @@ enum Item {
     NightAuto,
     Warmth,
     Vis(usize),
+    /// Screen corner size (index into CORNERS).
+    Corners(usize),
 }
+
+/// Rounded screen corners: (label, radius in logical px).
+const CORNERS: [(&str, u32); 4] = [("Off", 0), ("Small", 8), ("Medium", 12), ("Large", 18)];
 
 /// A spring id for `item`; `part` tells its springs apart.
 fn key(item: Item, part: u64) -> u64 {
@@ -456,6 +461,7 @@ fn key(item: Item, part: u64) -> u64 {
         Item::Res(i) => 850 + i as u64,
         Item::Hz(i) => 900 + i as u64,
         Item::Vis(i) => 950 + i as u64,
+        Item::Corners(i) => 980 + i as u64,
     };
     base * 10 + part
 }
@@ -604,6 +610,14 @@ impl Settings {
                         ("Colour temperature".into(), Control::Slider(Item::Warmth, ((6500.0 - temp) / (6500.0 - 2700.0)).clamp(0.0, 1.0))),
                     ],
                 ));
+                let corners: u32 = ls::setting("screen_corners").and_then(|t| t.parse().ok()).unwrap_or(12);
+                rows.push((
+                    "Screen",
+                    vec![(
+                        "Rounded corners".into(),
+                        Control::Segments(CORNERS.iter().enumerate().map(|(i, (label, r))| (Item::Corners(i), label.to_string(), *r == corners)).collect()),
+                    )],
+                ));
                 rows
             }
         }
@@ -697,6 +711,10 @@ impl Settings {
                     let k = (6500.0 - f * (6500.0 - 2700.0)).round() as u32;
                     ls::set_setting("night_temp", &k.to_string());
                 }
+                return;
+            }
+            Item::Corners(i) => {
+                ls::set_setting("screen_corners", &CORNERS[i].1.to_string());
                 return;
             }
             Item::Vis(i) => {
