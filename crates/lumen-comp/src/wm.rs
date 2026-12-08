@@ -417,23 +417,22 @@ impl Lumen {
     }
 }
 
-/// Mission Control / Activities: every window tiled at once. Driven by a spring, so it can be
-/// reversed half-way without a jolt: position and speed carry over.
+/// Mission Control / Activities: every window tiled at once. Animated as GNOME's overview: 250 ms
+/// ease-out-quad each way; turning around half-way starts the new ease from where it is.
 pub struct Overview {
     /// Going away (true) or coming in.
     pub closing: bool,
-    x: std::cell::Cell<f64>,
-    v: std::cell::Cell<f64>,
-    last: std::cell::Cell<std::time::Instant>,
+    /// Where the current ease started, and when.
+    from: f64,
+    start: std::time::Instant,
 }
 
-/// Spring of the overview: settles in about 0.4 s with a whisper of overshoot.
-const OVERVIEW_OMEGA: f64 = 2.0 * std::f64::consts::PI / 0.5;
-const OVERVIEW_ZETA: f64 = 0.8;
+/// GNOME's Overview.ANIMATION_TIME.
+const OVERVIEW_SECS: f64 = 0.25;
 
 impl Overview {
     pub fn opening() -> Self {
-        Overview { closing: false, x: 0.0.into(), v: 0.0.into(), last: std::time::Instant::now().into() }
+        Overview { closing: false, from: 0.0, start: std::time::Instant::now() }
     }
 
     fn target(&self) -> f64 {
@@ -444,51 +443,29 @@ impl Overview {
         }
     }
 
-    /// Advances the spring to now (any number of calls per frame give the same answer).
-    fn step(&self) {
-        let now = std::time::Instant::now();
-        let mut left = ((now - self.last.get()).as_secs_f64() / anim_slow()).min(0.1);
-        self.last.set(now);
-        let (mut x, mut v) = (self.x.get(), self.v.get());
-        let (k, c) = (OVERVIEW_OMEGA * OVERVIEW_OMEGA, 2.0 * OVERVIEW_ZETA * OVERVIEW_OMEGA);
-        let target = self.target();
-        while left > 0.0 {
-            let h = left.min(1.0 / 480.0);
-            v += (k * (target - x) - c * v) * h;
-            x += v * h;
-            left -= h;
-        }
-        // Closing never overshoots past the desktop.
-        if self.closing && x < 0.0 {
-            x = 0.0;
-            v = 0.0;
-        }
-        if (target - x).abs() < 0.0005 && v.abs() < 0.005 {
-            x = target;
-            v = 0.0;
-        }
-        self.x.set(x);
-        self.v.set(v);
+    fn t(&self) -> f64 {
+        (self.start.elapsed().as_secs_f64() / (OVERVIEW_SECS * anim_slow())).clamp(0.0, 1.0)
     }
 
     /// 0 = normal desktop, 1 = fully spread out.
     pub fn progress(&self) -> f64 {
-        self.step();
-        self.x.get()
+        let t = self.t();
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        self.from + (self.target() - self.from) * e
     }
 
     pub fn moving(&self) -> bool {
-        self.step();
-        self.x.get() != self.target() || self.v.get() != 0.0
+        self.t() < 1.0
     }
 
     pub fn done_closing(&self) -> bool {
         self.closing && !self.moving()
     }
 
-    /// Turn around, keeping position and speed.
+    /// Turn around from where it is now.
     fn reverse(&mut self) {
-        self.step();
+        self.from = self.progress();
+        self.start = std::time::Instant::now();
         self.closing = !self.closing;
     }
 }
@@ -607,31 +584,20 @@ impl Lumen {
         // The search field sits above the windows.
         area.loc.y += SEARCH_ROOM;
         area.size.h -= SEARCH_ROOM;
-        let pad = 40.0;
-        let (aw, ah) = (area.size.w - 2.0 * pad, area.size.h - 2.0 * pad);
-        // Columns that keep cells closest to the screen's shape.
-        let cols = ((n as f64 * aw / ah).sqrt().round() as usize).clamp(1, n);
-        let rows = n.div_ceil(cols);
-        let gap = 28.0;
-        let cw = (aw - gap * (cols as f64 - 1.0)) / cols as f64;
-        let ch = (ah - gap * (rows as f64 - 1.0)) / rows as f64;
-        let mut out = Vec::new();
-        // Stable order: oldest window first (top-left), like macOS keeps positions.
-        let mut sorted = windows.clone();
-        sorted.sort_by_key(|w| win_state(w, |s| s.opened).map(|o| std::cmp::Reverse(o.elapsed())));
-        for (i, w) in sorted.iter().enumerate() {
-            let (r, c) = (i / cols, i % cols);
-            // The last row is centred.
-            let in_row = if r == rows - 1 { n - r * cols } else { cols };
-            let row_w = in_row as f64 * cw + (in_row as f64 - 1.0) * gap;
-            let x0 = area.loc.x + pad + (aw - row_w) / 2.0;
-            let size = w.geometry().size.to_f64();
-            let k = (cw / size.w).min(ch / size.h).min(1.0);
-            let (sw, sh) = (size.w * k, size.h * k);
-            let cx = x0 + c as f64 * (cw + gap) + cw / 2.0;
-            let cy = area.loc.y + pad + r as f64 * (ch + gap) + ch / 2.0;
-            out.push((w.clone(), Rectangle::new((cx - sw / 2.0, cy - sh / 2.0).into(), (sw, sh).into())));
-        }
+        let pad = 32.0;
+        let area = Rectangle::<f64, Logical>::new((area.loc.x + pad, area.loc.y + pad).into(), (area.size.w - 2.0 * pad, area.size.h - 2.0 * pad).into());
+        let boxes: Vec<(Window, Rectangle<f64, Logical>)> = windows
+            .iter()
+            .map(|w| {
+                let loc = self
+                    .space
+                    .element_location(w)
+                    .or_else(|| self.minimized.iter().find(|(m, _)| m == w).map(|(_, l)| *l))
+                    .unwrap_or_default();
+                (w.clone(), Rectangle::new((loc - og.loc).to_f64(), w.geometry().size.to_f64()))
+            })
+            .collect();
+        let out = gnome_layout(&boxes, area, (og.size.h as f64).max(1.0));
         // Back to stacking order for drawing.
         windows.iter().filter_map(|w| out.iter().find(|(x, _)| x == w).cloned()).collect()
     }
@@ -669,4 +635,135 @@ pub fn publish_layout(socket: &std::ffi::OsStr, layouts: &str, active: usize) {
     let code = layouts.split(',').nth(active).unwrap_or("us").to_uppercase();
     let p = std::path::PathBuf::from(dir).join(format!("lumen-layout-{}", socket.to_string_lossy()));
     let _ = std::fs::write(p, format!("{code} {layouts}\n"));
+}
+
+/// GNOME Shell's overview layout (workspace.js, UnalignedLayoutStrategy): windows go into rows by
+/// where they are on screen (top to bottom, then left to right), each scaled up to 1.5x the
+/// smaller it is; as many rows as keep improving scale and coverage; rows bottom-aligned and
+/// centred; never above 95 % of real size. Returns each window's slot.
+fn gnome_layout(windows: &[(Window, Rectangle<f64, Logical>)], area: Rectangle<f64, Logical>, screen_h: f64) -> Vec<(Window, Rectangle<f64, Logical>)> {
+    const SPACING: f64 = 32.0;
+    const MAX_SCALE: f64 = 0.95;
+    let n = windows.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // A window's own weight: smaller windows relatively bigger.
+    let wscale = |r: &Rectangle<f64, Logical>| {
+        let ratio = (r.size.h / screen_h).clamp(0.0, 1.0);
+        1.5 + (1.0 - 1.5) * ratio
+    };
+    let mut sorted: Vec<usize> = (0..n).collect();
+    sorted.sort_by(|&a, &b| {
+        let (ra, rb) = (&windows[a].1, &windows[b].1);
+        (ra.loc.y + ra.size.h / 2.0).total_cmp(&(rb.loc.y + rb.size.h / 2.0))
+    });
+    struct Row {
+        idx: Vec<usize>,
+        full_w: f64,
+        full_h: f64,
+    }
+    let layout = |num_rows: usize| -> (Vec<Row>, f64, f64, usize) {
+        let total_w: f64 = windows.iter().map(|(_, r)| r.size.w * wscale(r)).sum();
+        let ideal = total_w / num_rows as f64;
+        let mut rows: Vec<Row> = Vec::new();
+        let mut wi = 0;
+        for i in 0..num_rows {
+            let mut row = Row { idx: Vec::new(), full_w: 0.0, full_h: 0.0 };
+            while wi < n {
+                let r = &windows[sorted[wi]].1;
+                let s = wscale(r);
+                let (w, h) = (r.size.w * s, r.size.h * s);
+                let keep = row.full_w + w <= ideal || ((1.0 - (row.full_w + w) / ideal).abs() < (1.0 - row.full_w / ideal).abs());
+                if keep || i == num_rows - 1 || row.idx.is_empty() {
+                    row.full_h = row.full_h.max(h);
+                    row.idx.push(sorted[wi]);
+                    row.full_w += w;
+                    wi += 1;
+                } else {
+                    break;
+                }
+            }
+            rows.push(row);
+        }
+        rows.retain(|r| !r.idx.is_empty());
+        for row in &mut rows {
+            row.idx.sort_by(|&a, &b| {
+                let (ra, rb) = (&windows[a].1, &windows[b].1);
+                (ra.loc.x + ra.size.w / 2.0).total_cmp(&(rb.loc.x + rb.size.w / 2.0))
+            });
+        }
+        let grid_w = rows.iter().map(|r| r.full_w).fold(0.0, f64::max);
+        let grid_h: f64 = rows.iter().map(|r| r.full_h).sum();
+        let max_cols = rows.iter().map(|r| r.idx.len()).max().unwrap_or(1);
+        (rows, grid_w, grid_h, max_cols)
+    };
+    let scale_space = |grid_w: f64, grid_h: f64, max_cols: usize, num_rows: usize| {
+        let hs = (max_cols as f64 - 1.0) * SPACING;
+        let vs = (num_rows as f64 - 1.0) * SPACING;
+        let scale = ((area.size.w - hs) / grid_w).min((area.size.h - vs) / grid_h).min(MAX_SCALE);
+        let space = ((grid_w * scale + hs) * (grid_h * scale + vs)) / (area.size.w * area.size.h);
+        (scale, space)
+    };
+    // More rows while the result gets better (GNOME's _isBetterScaleAndSpace).
+    let mut best = layout(1);
+    let (mut best_scale, mut best_space) = scale_space(best.1, best.2, best.3, best.0.len());
+    for num_rows in 2..=n {
+        let l = layout(num_rows);
+        let (scale, space) = scale_space(l.1, l.2, l.3, l.0.len());
+        let better = if scale > best_scale && space > best_space {
+            true
+        } else if scale < best_scale && space < best_space {
+            false
+        } else {
+            (scale - best_scale) * 1.0 + (space - best_space) * 0.1 > 0.0
+        };
+        if !better {
+            break;
+        }
+        best = l;
+        best_scale = scale;
+        best_space = space;
+    }
+    let (rows, _, _, _) = best;
+    let scale = best_scale;
+    // Slots (GNOME's computeWindowSlots).
+    let heights: Vec<f64> = rows.iter().map(|r| r.full_h * scale).collect();
+    let widths: Vec<f64> = rows.iter().map(|r| r.full_w * scale + (r.idx.len() as f64 - 1.0) * SPACING).collect();
+    let h_no_spacing: f64 = heights.iter().sum();
+    let v_spacing = (rows.len() as f64 - 1.0) * SPACING;
+    let add_v = ((area.size.h - v_spacing) / h_no_spacing).min(1.0);
+    // A row too wide for the area shrinks a little more (the block is centred below, which
+    // stands in for GNOME's compensation).
+    let extra: Vec<f64> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let hsp = (row.idx.len() as f64 - 1.0) * SPACING;
+            (((area.size.w - hsp) / (widths[i] - hsp)).min(1.0)).min(add_v)
+        })
+        .collect();
+    let total_h: f64 = heights.iter().zip(&extra).map(|(h, e)| h * e).sum::<f64>() + v_spacing;
+    let mut y = area.loc.y + ((area.size.h - total_h).max(0.0)) / 2.0;
+    let mut out = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let hsp = (row.idx.len() as f64 - 1.0) * SPACING;
+        let w_no = widths[i] - hsp;
+        let mut x = area.loc.x + ((area.size.w - (w_no * extra[i] + hsp)).max(0.0)) / 2.0;
+        let row_h = heights[i] * extra[i];
+        for &wi in &row.idx {
+            let (w, r) = &windows[wi];
+            let s = scale * wscale(r) * extra[i];
+            let (cell_w, cell_h) = (r.size.w * s, r.size.h * s);
+            let s2 = s.min(MAX_SCALE);
+            let (cw, ch) = (r.size.w * s2, r.size.h * s2);
+            let cx = x + (cell_w - cw) / 2.0;
+            // Bottom-aligned in its row (and the smaller-than-cell clone centred in its cell).
+            let cy = y + row_h - cell_h + (cell_h - ch) / 2.0;
+            out.push((w.clone(), Rectangle::new((cx.round(), cy.round()).into(), (cw.round(), ch.round()).into())));
+            x += cell_w + SPACING;
+        }
+        y += row_h + SPACING;
+    }
+    out
 }
