@@ -1479,7 +1479,11 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         // their own shadow in a margin around the frame): the frame clip cuts that shadow off,
         // so all apps share one macOS shadow, corner and radius.
         let is_focused = toplevel.is_some_and(|t| Some(t.wl_surface()) == focused.as_ref()) || x11_focused;
-                let blur = window_blur_rects(&window, render_loc, centre, k, scale);
+        let mut blur = window_blur_rects(&window, render_loc, centre, k, scale);
+        // Apps listed in glass-apps.conf that ask for nothing get window glass behind them.
+        if blur.is_empty() && crate::manage::app_id_of(&window).is_some_and(|a| crate::app_glass::wants(&a)) {
+            blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0 });
+        }
         out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.

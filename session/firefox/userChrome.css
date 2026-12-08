@@ -1,0 +1,72 @@
+/* Lumen: Firefox's chrome on Liquid Glass (Tahoe Safari look, dark).
+ * The window is see-through where the chrome is (user.js: widget.transparent-windows) and Lumen
+ * draws window glass behind Firefox (~/.config/lumen/glass-apps.conf lists firefox). Pages
+ * keep their own opaque background. Installed by session/firefox/install.sh. */
+
+:root {
+  --toolbox-bgcolor: transparent !important;
+  --toolbox-bgcolor-inactive: transparent !important;
+  --toolbar-bgcolor: transparent !important;
+  --toolbar-color: #f5f5f7 !important;
+  --toolbar-field-background-color: rgba(255, 255, 255, 0.10) !important;
+  --toolbar-field-focus-background-color: rgba(255, 255, 255, 0.14) !important;
+  --toolbar-field-border-color: transparent !important;
+  --toolbar-field-focus-border-color: rgba(10, 132, 255, 0.85) !important;
+  --toolbar-field-color: #f5f5f7 !important;
+  --toolbarbutton-border-radius: 9999px !important;
+  --toolbarbutton-hover-background: rgba(255, 255, 255, 0.10) !important;
+  --toolbarbutton-active-background: rgba(255, 255, 255, 0.16) !important;
+  --tab-selected-bgcolor: rgba(255, 255, 255, 0.14) !important;
+  --tab-hover-background-color: rgba(255, 255, 255, 0.06) !important;
+  --tab-border-radius: 10px !important;
+  --focus-outline-color: #0a84ff !important;
+  --chrome-content-separator-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* The window behind the chrome stays clear: Lumen's glass shows. */
+body,
+#navigator-toolbox,
+#titlebar,
+#TabsToolbar,
+#nav-bar,
+#PersonalToolbar,
+#toolbar-menubar {
+  background: transparent !important;
+  background-image: none !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+/* One light veil over the glass for the whole toolbox, a hairline under it. */
+#navigator-toolbox {
+  background-color: rgba(22, 22, 24, 0.42) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+#navigator-toolbox:-moz-window-inactive { background-color: rgba(22, 22, 24, 0.30) !important; }
+
+/* Address bar: a glass pill. */
+#urlbar-background { border-radius: 9999px !important; border: none !important; }
+#urlbar[focused] > #urlbar-background { box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.85) !important; }
+#urlbar:not([focused]) #urlbar-input { text-align: center; }
+
+/* Tabs: soft pills, the selected one lighter, no lines. */
+.tab-background {
+  border-radius: 10px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+.tab-background:is([selected], [multiselected]) {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+.tabbrowser-tab::after,
+.tabbrowser-tab::before { display: none !important; }
+
+/* Menus and panels as dark glass slabs. */
+menupopup, panel {
+  --panel-background: rgba(28, 28, 30, 0.92) !important;
+  --panel-border-color: rgba(255, 255, 255, 0.14) !important;
+  --panel-border-radius: 14px !important;
+  --menu-background-color: rgba(28, 28, 30, 0.92) !important;
+  --menu-border-color: rgba(255, 255, 255, 0.14) !important;
+  --menuitem-hover-background-color: #0a84ff !important;
+  --menuitem-border-radius: 7px !important;
+}

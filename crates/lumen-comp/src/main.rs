@@ -1,5 +1,6 @@
 #![allow(irrefutable_let_patterns)]
 
+mod app_glass;
 mod backend;
 mod record;
 mod glass;

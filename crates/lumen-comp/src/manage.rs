@@ -214,7 +214,7 @@ impl Lumen {
     }
 }
 
-fn app_id_of(window: &Window) -> Option<String> {
+pub(crate) fn app_id_of(window: &Window) -> Option<String> {
     if let Some(t) = window.toplevel() {
         return smithay::wayland::compositor::with_states(t.wl_surface(), |s| {
             s.data_map
