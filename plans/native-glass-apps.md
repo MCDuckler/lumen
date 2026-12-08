@@ -12,11 +12,11 @@ Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from
 - [x] spawned clients reaped (zombie lumen-launcher processes piled up)
 - [ ] alpha-keyed glass rule for apps that never ask (Firefox, Electron, terminals): per-app rule
       in settings, translucent pixels get glass behind them
-- [ ] exact Tahoe frame: radius, hairline, two-layer shadow, traffic-light metrics; SSD for every
+- [~] exact Tahoe frame: radius 26 + Lumen shadow/clip on CSD windows too (done); hairline, traffic-light metrics; SSD for every
       app that accepts it
 
 ## L2 Toolkit patches (one each, not one per app)
-- [ ] gtk4-lumen (~/IdeaProjects/lumen-gtk, GTK 4.24.2 source): gdk/wayland sends lumen_glass_v1
+- [x] gtk4-lumen (~/IdeaProjects/lumen-gtk, branch lumen; build.sh, GTK 4.24.2 source): gdk/wayland sends lumen_glass_v1
       regions with a material picked from the CSS (blur radius → material) next to
       ext-background-effect; popovers as SLAB. GSK already computes the region
       (gsk/gskblurutils.c, threshold blur >= 20 px).

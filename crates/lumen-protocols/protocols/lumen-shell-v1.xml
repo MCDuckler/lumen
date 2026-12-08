@@ -4,7 +4,7 @@
     Copyright 2026 the Lumen authors. MIT license.
   </copyright>
 
-  <interface name="lumen_glass_manager_v1" version="3">
+  <interface name="lumen_glass_manager_v1" version="4">
     <description summary="Liquid Glass behind client surfaces">
       Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
       compositor draws the glass from the live scene behind the surface; the client draws only
@@ -26,7 +26,7 @@
     </enum>
   </interface>
 
-  <interface name="lumen_glass_v1" version="3">
+  <interface name="lumen_glass_v1" version="4">
     <description summary="glass regions of one surface">
       Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
       surface-local, in logical pixels.
@@ -42,6 +42,8 @@
       <entry name="clear" value="2" summary="barely tinted control glass"/>
       <entry name="button" value="3" summary="small round glass button or pill" since="3"/>
       <entry name="panel" value="4" summary="a page over controls: control glass with a shadow" since="3"/>
+      <entry name="sidebar" value="5" summary="a pane inside an app window: lens and rim, the app tints it" since="4"/>
+      <entry name="window" value="6" summary="behind a whole app window: shallow lens, the app tints it" since="4"/>
     </enum>
 
     <request name="clear">
@@ -64,6 +66,18 @@
         default.
       </description>
       <arg name="alpha" type="uint" summary="0..1000"/>
+    </request>
+
+    <!-- New requests go last: opcodes follow the order. -->
+    <request name="add_material_region" since="4">
+      <description summary="glass of one material behind an arbitrary region">
+        For toolkits that know where glass goes as a region (GTK computes it from its render
+        tree). The compositor splits the region into its separate pieces and draws each as a
+        rounded rectangle, the corner radius read off the region's shape. Double-buffered like
+        add_region; cleared by clear.
+      </description>
+      <arg name="region" type="object" interface="wl_region"/>
+      <arg name="material" type="uint" enum="material"/>
     </request>
 
     <event name="backdrop" since="2">

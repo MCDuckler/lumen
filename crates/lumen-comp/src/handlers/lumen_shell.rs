@@ -95,7 +95,7 @@ pub fn commit(surface: &WlSurface) {
 }
 
 pub fn init_globals(dh: &DisplayHandle) {
-    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(3, ());
+    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(4, ());
     dh.create_global::<Lumen, LumenShellV1, ()>(3, ());
 }
 
@@ -131,6 +131,18 @@ impl Dispatch<LumenGlassManagerV1, ()> for Lumen {
     }
 }
 
+fn material_of(m: smithay::reexports::wayland_server::WEnum<WireMaterial>) -> Material {
+    match m.into_result() {
+        Ok(WireMaterial::Bar) => Material::BAR,
+        Ok(WireMaterial::Clear) => Material::CLEAR,
+        Ok(WireMaterial::Button) => Material::BUTTON,
+        Ok(WireMaterial::Panel) => Material::PANEL,
+        Ok(WireMaterial::Sidebar) => Material::SIDEBAR,
+        Ok(WireMaterial::Window) => Material::WINDOW,
+        _ => Material::SLAB,
+    }
+}
+
 impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
     fn request(
         _: &mut Self,
@@ -146,14 +158,24 @@ impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
                 g.pending.clear();
                 g.dirty = true;
             }),
+            lumen_glass_v1::Request::AddMaterialRegion { region, material } => {
+                let material = material_of(material);
+                let rects: Vec<_> = smithay::wayland::compositor::get_region_attributes(&region)
+                    .rects
+                    .into_iter()
+                    .filter(|(k, _)| matches!(k, smithay::wayland::compositor::RectangleKind::Add))
+                    .map(|(_, r)| r)
+                    .collect();
+                let pieces = crate::handlers::background_effect::pieces(&rects);
+                glass_state(surface, |g| {
+                    for (r, radius) in pieces {
+                        g.pending.push(Region { x: r.loc.x, y: r.loc.y, w: r.size.w, h: r.size.h, radius: radius.max(0) as u32, material, alpha: 1.0 });
+                    }
+                    g.dirty = true;
+                });
+            }
             lumen_glass_v1::Request::AddRegion { x, y, width, height, radius, material } => {
-                let material = match material.into_result() {
-                    Ok(WireMaterial::Bar) => Material::BAR,
-                    Ok(WireMaterial::Clear) => Material::CLEAR,
-                    Ok(WireMaterial::Button) => Material::BUTTON,
-                    Ok(WireMaterial::Panel) => Material::PANEL,
-                    _ => Material::SLAB,
-                };
+                let material = material_of(material);
                 glass_state(surface, |g| {
                     g.pending.push(Region { x, y, w: width.max(0), h: height.max(0), radius, material, alpha: 1.0 });
                     g.dirty = true;

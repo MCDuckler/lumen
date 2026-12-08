@@ -83,7 +83,14 @@ pub fn debug(msg: &str) {
 /// Starts another Lumen shell binary from this one's directory, detached.
 pub fn spawn_sibling(bin: &str, args: &[&str]) {
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
-    if let Err(e) = std::process::Command::new(dir.join(bin)).args(args).spawn() {
-        eprintln!("spawn {bin}: {e}");
+    match std::process::Command::new(dir.join(bin)).args(args).spawn() {
+        // Reaped on its own thread: a zombie keeps /proc/PID/comm, so it would also look like
+        // a running instance to toggle() and is_open().
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("spawn {bin}: {e}"),
     }
 }

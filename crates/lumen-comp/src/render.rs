@@ -822,6 +822,21 @@ fn draw_glass_alpha(
     scale: f64,
     alpha: f32,
 ) -> Result<(), GlesError> {
+    draw_glass_clipped(frame, blurred, program, region, size, scale, alpha, None)
+}
+
+/// Glass of `region`, drawn only inside `clip` (output px) when given.
+#[allow(clippy::too_many_arguments)]
+fn draw_glass_clipped(
+    frame: &mut GlesFrame<'_, '_>,
+    blurred: &GlesTexture,
+    program: &GlesTexProgram,
+    region: &GlassRegion,
+    size: Size<i32, Physical>,
+    scale: f64,
+    alpha: f32,
+    clip: Option<Rectangle<f64, Physical>>,
+) -> Result<(), GlesError> {
     let m = &region.material;
     let s = scale as f32;
     // MacShell's shadow reaches 3 + 9 px below and 9 px around.
@@ -835,6 +850,20 @@ fn draw_glass_alpha(
         return Ok(());
     }
     let dst = Rectangle::<i32, Physical>::new((x0 as i32, y0 as i32).into(), ((x1 - x0) as i32, (y1 - y0) as i32).into());
+    // The part of dst to fill, relative to dst.
+    let damage = match clip {
+        None => Rectangle::from_size(dst.size),
+        Some(c) => {
+            let cx0 = (c.loc.x.floor() as i32 - dst.loc.x).max(0);
+            let cy0 = (c.loc.y.floor() as i32 - dst.loc.y).max(0);
+            let cx1 = ((c.loc.x + c.size.w).ceil() as i32 - dst.loc.x).min(dst.size.w);
+            let cy1 = ((c.loc.y + c.size.h).ceil() as i32 - dst.loc.y).min(dst.size.h);
+            if cx1 <= cx0 || cy1 <= cy0 {
+                return Ok(());
+            }
+            Rectangle::new((cx0, cy0).into(), (cx1 - cx0, cy1 - cy0).into())
+        }
+    };
     let tex = blurred.size();
     let k = tex.w as f64 / size.w as f64; // texels per output px
     let src = Rectangle::<f64, BufferCoord>::new((x0 * k, y0 * k).into(), ((x1 - x0) * k, (y1 - y0) * k).into());
@@ -842,7 +871,7 @@ fn draw_glass_alpha(
         blurred,
         src,
         dst,
-        &[Rectangle::from_size(dst.size)],
+        &[damage],
         &[],
         Transform::Normal,
         alpha,
@@ -1063,7 +1092,9 @@ pub struct WindowDraw {
 }
 
 /// Window corner radius, logical px (macOS Tahoe: ~16 for plain windows).
-const WINDOW_RADIUS: f64 = 16.0;
+/// Tahoe's window corner (logical px); GTK's stylesheet uses the same, sidebars sit 8 px in
+/// with 18 px corners so the curves are concentric.
+const WINDOW_RADIUS: f64 = 26.0;
 
 impl WindowDraw {
     fn elems(&self) -> impl Iterator<Item = &RescaleRenderElement<WinElem>> {
@@ -1077,7 +1108,27 @@ fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Prog
         return Ok(());
     };
     for region in &w.blur {
-        draw_glass_alpha(frame, tex, &programs.glass, region, size, scale, w.alpha * region.alpha)?;
+        // With Lumen's frame, glass stays inside it. The window's own glass (WINDOW material:
+        // GTK's region is the window minus its opaque content, plus its shadow margin) always
+        // takes the frame's exact shape and is only clipped to the piece, so it draws no edge
+        // of its own where it meets the content. Panes inside (sidebars) keep their shape.
+        let mut region = region.clone();
+        let mut clip = None;
+        if w.decorate {
+            let f = w.frame.to_f64();
+            let Some(i) = region.rect.intersection(f) else {
+                continue;
+            };
+            let window_glass = region.material.bezel == Material::WINDOW.bezel && region.material.border == Material::WINDOW.border;
+            if window_glass {
+                region.rect = f;
+                region.radius = WINDOW_RADIUS * scale * w.k;
+                clip = Some(i);
+            } else {
+                region.rect = i;
+            }
+        }
+        draw_glass_clipped(frame, tex, &programs.glass, &region, size, scale, w.alpha * region.alpha, clip)?;
     }
     Ok(())
 }
@@ -1424,13 +1475,12 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
             // only full screen goes bare.
             st.contains(XdgState::Fullscreen)
         });
-        // A client with its own shadow margin (libadwaita/GTK CSD) already rounds and shadows itself.
-        // Its root surface then has a margin around the frame. Subsurfaces outside the frame (the
-        // title bar and resize borders of sctk's frame, as in alacritty) give a negative offset.
-        let own_shadow = geo.loc.x > 0 || geo.loc.y > 0;
+        // Every window gets Lumen's frame, client-side decorated ones too (GTK/libadwaita draw
+        // their own shadow in a margin around the frame): the frame clip cuts that shadow off,
+        // so all apps share one macOS shadow, corner and radius.
         let is_focused = toplevel.is_some_and(|t| Some(t.wl_surface()) == focused.as_ref()) || x11_focused;
                 let blur = window_blur_rects(&window, render_loc, centre, k, scale);
-        out.push(WindowDraw { elems, frame, decorate: !tiled && !own_shadow, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.
     state.closing.borrow_mut().retain(|c| c.progress().is_some());
