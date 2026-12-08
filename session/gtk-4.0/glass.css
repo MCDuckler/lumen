@@ -1,10 +1,9 @@
 /* Lumen Liquid Glass for GTK 4 / libadwaita (dark), loaded after MacTahoe's gtk-Dark.css.
  *
- * The window is see-through glass: GTK hands the backdrop-filter blur to the compositor
- * (Lumen: ext-background-effect, drawn with its glass lens and rim; GNOME: Mutter's blur).
- * Chrome (header bars, toolbars, sidebars) sits on the glass without fills; content views get
- * a light veil so text stays readable; controls are frosted pills; window buttons are traffic
- * lights. Colours match Lumen's shell: accent #0a84ff, text #f5f5f7, hairlines white 8 %.
+ * Glass the way Tahoe uses it, sparingly: the window and its content are solid (Finder's file
+ * list, Safari's toolbar); the sidebar floats as a lighter pane; menus and popovers are glass
+ * (GTK hands their backdrop-filter blur to the compositor: Lumen draws its lens and rim,
+ * GNOME a plain blur). Controls are soft pills; window buttons are traffic lights. Colours match Lumen's shell: accent #0a84ff, text #f5f5f7, hairlines white 8 %.
  * :not(#glass) gives ID-level specificity over the theme's long selectors.
  * Previous version: glass.css.bak-2026-12-07.
  */
@@ -59,11 +58,10 @@ headerbar .subtitle:not(#glass),
 windowtitle .subtitle:not(#glass) { font-size: 11px; color: rgba(245, 245, 247, 0.6); }
 window:backdrop headerbar .title:not(#glass) { color: rgba(245, 245, 247, 0.55); }
 
-/* ── The window: glass ─────────────────────────────────────────────────────────────── */
+/* ── The window: solid, macOS's dark window colour ──────────────────────────────────── */
 window.background:not(.popup):not(.tooltip):not(#glass),
 window.background.csd:not(.popup):not(.tooltip):not(#glass) {
-  background-color: rgba(22, 22, 24, 0.52);
-  backdrop-filter: blur(12px);
+  background-color: #1e1e1e;
   color: #f5f5f7;
 }
 window.csd:not(.maximized):not(.tiled):not(.fullscreen):not(#glass) {
@@ -96,9 +94,9 @@ headerbar.raised:not(#glass) {
   box-shadow: inset 0 -1px rgba(255, 255, 255, 0.08);
 }
 
-/* Sidebars: a lighter pane of the same glass. */
+/* Sidebars: a lighter pane. */
 .sidebar-pane:not(#glass) {
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: #2a2a2c;
 }
 /* What sits inside the pane stays clear: a tint of its own is square and shows past the
  * pane's rounded corners. */
@@ -117,17 +115,16 @@ headerbar.raised:not(#glass) {
 placessidebar:not(#glass) {
   background-color: rgba(255, 255, 255, 0.035);
 }
-/* The sidebar floats inside the window as its own pane of glass (Tahoe's Finder): 8 px in,
- * corners concentric with the window's (26 - 8 = 18). blur(28px) asks Lumen's patched GTK for
- * the sidebar material (lens + rim); elsewhere it is a plain blur. MacTahoe frames the pane
- * with a 6 px box-shadow in the view colour; that ring drew square corners, so it goes. */
+/* The sidebar floats inside the window as its own pane (Tahoe's Finder): 8 px in, corners
+ * concentric with the window's (26 - 8 = 18), a hairline rim. No blur: the window under it is
+ * solid, glass there would never show. MacTahoe frames the pane with a 6 px box-shadow in the
+ * view colour; that ring drew square corners, so it goes. */
 .sidebar-pane:not(#glass),
 .nautilus-window .sidebar-pane:not(#glass),
 .nautilus-window .sidebar-pane:backdrop:not(#glass) {
   margin: 8px 0 8px 8px;
   border-radius: 18px;
-  box-shadow: none;
-  backdrop-filter: blur(28px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 .sidebar-pane.end:not(#glass) { margin: 8px 8px 8px 0; }
 .sidebar-pane banner > revealer > widget:not(#glass) { box-shadow: none; }
@@ -343,7 +340,7 @@ popover.menu separator:not(#glass) { background-color: rgba(255, 255, 255, 0.10)
 dialog-host > dialog > floating-sheet > sheet:not(#glass),
 .alert sheet:not(#glass),
 window.dialog.message:not(#glass) {
-  background-color: rgba(30, 30, 32, 0.62);
+  background-color: #2c2c2e;
   border-radius: 22px;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 24px 60px rgba(0, 0, 0, 0.45);
 }
