@@ -21,7 +21,7 @@ Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from
       ext-background-effect; popovers as SLAB. GSK already computes the region
       (gsk/gskblurutils.c, threshold blur >= 20 px).
 - [ ] libadwaita-lumen: Lumen stylesheet compiled in, Tahoe sidebar + traffic lights
-- [ ] Flatpak apps: `flatpak override --filesystem=xdg-config/gtk-4.0:ro` (+ gtk-3.0)
+- [x] Flatpak apps (done 2026-12-08, undo: `flatpak override --user --reset`): `flatpak override --filesystem=xdg-config/gtk-4.0:ro` (+ gtk-3.0)
 
 ## L3 Own apps on one GPU toolkit (lumen-ui on GPUI, Apache-2.0)
 - [ ] Files (Finder-like), Notes, Preview; native lumen_glass_v1 materials
