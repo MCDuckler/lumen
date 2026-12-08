@@ -70,6 +70,11 @@ pub struct Pipeline {
     wallpaper: Option<GlesTexture>,
     wallpaper_failed: bool,
     wallpaper_gen: u64,
+    /// The live wallpaper (`wallpaper = sun`), drawn by a shader; and its frame the blur under
+    /// glass was made with.
+    sun: crate::wallpaper::Target,
+    blur_sun: u64,
+    blur_sun_at: Option<std::time::Instant>,
     /// What was under the glass when the blur was last made; equal means the blur is current.
     blur_key: Option<BlurKey>,
     bars: std::collections::HashMap<crate::titlebar::Look, GlesTexture>,
@@ -158,6 +163,10 @@ impl Pipeline {
     /// they change.
     #[allow(clippy::too_many_arguments)]
     fn wallpaper(&mut self, renderer: &mut GlesRenderer, state: &Lumen) -> Option<GlesTexture> {
+        if crate::wallpaper::variant(state.config.wallpaper.as_deref()).is_some() {
+            // (None until the wallpaper's clock has ticked once, a moment after start)
+            return self.sun.picture(renderer, self.size);
+        }
         if self.wallpaper_gen != state.settings.wallpaper_gen {
             self.wallpaper_gen = state.settings.wallpaper_gen;
             self.wallpaper = None;
@@ -538,7 +547,15 @@ impl Pipeline {
                 }
             }
             let key: BlurKey = (areas.clone(), elems, passes);
-            let fresh = self.blur_key.as_ref() == Some(&key) && !state.animating.get();
+            // A moving wallpaper re-makes the blur at most 30 times a second: under frost
+            // the difference can't be seen, and the blur is most of a frame's cost.
+            let sun_moved = self.blur_sun != self.sun.drawn;
+            let held = sun_moved && self.blur_sun_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(33));
+            let fresh = self.blur_key.as_ref() == Some(&key) && !state.animating.get() && (!sun_moved || held);
+            if !fresh {
+                self.blur_sun = self.sun.drawn;
+                self.blur_sun_at = Some(std::time::Instant::now());
+            }
             self.blur_key = Some(key);
             if direct && !fresh {
                 use smithay::backend::renderer::{Blit, TextureFilter};

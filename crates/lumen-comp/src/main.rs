@@ -20,6 +20,7 @@ mod snap;
 mod manage;
 mod displays;
 mod settings;
+mod wallpaper;
 
 use std::path::PathBuf;
 
@@ -342,6 +343,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             smithay::reexports::calloop::timer::TimeoutAction::Drop
         })?;
     }
+    // The live wallpaper's clock: it says when the next picture is due.
+    event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(200)), |_, _, data| {
+        smithay::reexports::calloop::timer::TimeoutAction::ToDuration(crate::wallpaper::tick(&mut data.state))
+    })?;
     {
         let every = std::time::Duration::from_secs(1);
         event_loop.handle().insert_source(smithay::reexports::calloop::timer::Timer::from_duration(every), move |_, _, data| {

@@ -28,6 +28,8 @@ pub struct Settings {
     pub screen_corners: u32,
     /// `display.NAME = [SCALE] [left|right|above|below]` lines.
     pub displays: Vec<crate::displays::Display>,
+    /// The live wallpaper's `wall_*` keys (and `location`).
+    pub wall: crate::wallpaper::Config,
 }
 
 impl Settings {
@@ -62,6 +64,7 @@ impl Default for Settings {
             night_temp: 4000,
             screen_corners: 12,
             displays: Vec::new(),
+            wall: Default::default(),
         }
     }
 }
@@ -102,7 +105,9 @@ pub fn parse(text: &str) -> Settings {
             "screen_corners" => s.screen_corners = v.parse::<u32>().unwrap_or(12).min(40),
             "night_temp" => s.night_temp = v.parse::<u32>().unwrap_or(4000).clamp(2700, 6500),
             _ if k.starts_with("display.") => s.displays.push(crate::displays::parse(&k["display.".len()..], v)),
-            _ => {}
+            _ => {
+                crate::wallpaper::parse_key(&mut s.wall, k, v);
+            }
         }
     }
     s

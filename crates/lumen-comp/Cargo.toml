@@ -25,6 +25,8 @@ wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server", "staging"] }
 libc = "0.2"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 tiny-skia = "0.12"
 ab_glyph = "0.2"
 

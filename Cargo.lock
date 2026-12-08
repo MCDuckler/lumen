@@ -1416,6 +1416,7 @@ dependencies = [
  "libc",
  "lumen-protocols",
  "lumen-shell",
+ "serde",
  "serde_json",
  "smithay",
  "tiny-skia",
@@ -1426,6 +1427,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-server",
  "xcursor",
+ "zbus",
 ]
 
 [[package]]

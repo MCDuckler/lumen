@@ -345,9 +345,41 @@ fn set_backlight(dev: &str, value: u32) {
 
 // ---------- wallpapers ----------
 
+/// The live sun's thumbnail: a few of the night picture's rings (Lumen draws the real one).
+fn sun_thumbnail() -> Pixmap {
+    let (w, h) = ((THUMB_W * 2.0) as u32, (THUMB_H * 2.0) as u32);
+    let stops: [(f32, [f32; 3]); 9] = [
+        (0.0, [82.0, 0.0, 20.0]),
+        (0.06, [137.0, 0.0, 28.0]),
+        (0.12, [254.0, 135.0, 104.0]),
+        (0.18, [255.0, 56.0, 143.0]),
+        (0.30, [254.0, 207.0, 240.0]),
+        (0.37, [2.0, 153.0, 232.0]),
+        (0.43, [80.0, 84.0, 175.0]),
+        (0.55, [129.0, 3.0, 58.0]),
+        (0.8, [82.0, 0.0, 20.0]),
+    ];
+    let mut pm = Pixmap::new(w, h).expect("thumbnail size");
+    let k = w.max(h) as f32;
+    for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+        // the picture's square covers the thumbnail; the sun sits at 0.5, 0.717 of it
+        let (u, v) = ((x - w as f32 / 2.0) / k + 0.5, (y - h as f32 / 2.0) / k + 0.5);
+        let r = ((u - 0.5).powi(2) + (v - 0.717).powi(2)).sqrt();
+        let j = stops.partition_point(|s| s.0 <= r).clamp(1, stops.len() - 1);
+        let (a, b) = (stops[j - 1], stops[j]);
+        let t = ((r - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+        for c in 0..3 {
+            px[c] = (a.1[c] + (b.1[c] - a.1[c]) * t) as u8;
+        }
+        px[3] = 255;
+    }
+    pm
+}
+
 /// Wallpapers to offer: GNOME's current one, then pictures from the usual folders.
 fn wallpapers() -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
+    let mut out = vec![("sun".to_string(), PathBuf::from("sun"))];
     if let Some(p) = gnome_wallpaper() {
         out.push(("gnome".to_string(), p));
     }
@@ -388,6 +420,9 @@ fn gnome_wallpaper() -> Option<PathBuf> {
 }
 
 fn thumbnail(p: &Path) -> Option<Pixmap> {
+    if p == Path::new("sun") {
+        return Some(sun_thumbnail());
+    }
     let img = image::open(p).ok()?;
     let (w, h) = ((THUMB_W * 2.0) as u32, (THUMB_H * 2.0) as u32);
     let img = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
@@ -430,10 +465,17 @@ enum Item {
     Vis(usize),
     /// Screen corner size (index into CORNERS).
     Corners(usize),
+    /// The live sun: on, music, follow the sun, how much, on battery (index into WALL_BATTERY).
+    WallLive,
+    WallMusic,
+    WallSun,
+    WallStrength,
+    WallBattery(usize),
 }
 
 /// Rounded screen corners: (label, radius in logical px).
 const CORNERS: [(&str, u32); 4] = [("Off", 0), ("Small", 8), ("Medium", 12), ("Large", 18)];
+const WALL_BATTERY: [(&str, &str); 3] = [("As on power", "full"), ("Calm", "calm"), ("Still", "still")];
 
 /// A spring id for `item`; `part` tells its springs apart.
 fn key(item: Item, part: u64) -> u64 {
@@ -462,6 +504,11 @@ fn key(item: Item, part: u64) -> u64 {
         Item::Hz(i) => 900 + i as u64,
         Item::Vis(i) => 950 + i as u64,
         Item::Corners(i) => 980 + i as u64,
+        Item::WallLive => 1000,
+        Item::WallMusic => 1001,
+        Item::WallSun => 1002,
+        Item::WallStrength => 1003,
+        Item::WallBattery(i) => 1010 + i as u64,
     };
     base * 10 + part
 }
@@ -717,6 +764,27 @@ impl Settings {
                 ls::set_setting("screen_corners", &CORNERS[i].1.to_string());
                 return;
             }
+            Item::WallLive | Item::WallMusic => {
+                let k = if item == Item::WallLive { "wall_live" } else { "wall_music" };
+                let on = ls::setting(k).as_deref() != Some("off");
+                ls::set_setting(k, if on { "off" } else { "on" });
+                return;
+            }
+            Item::WallSun => {
+                let sun = ls::setting("wall_daytime").as_deref().unwrap_or("sun") == "sun";
+                ls::set_setting("wall_daytime", if sun { "scheme" } else { "sun" });
+                return;
+            }
+            Item::WallStrength => {
+                if let Some(f) = slider(&self.hits) {
+                    ls::set_setting("wall_strength", &format!("{f:.2}"));
+                }
+                return;
+            }
+            Item::WallBattery(i) => {
+                ls::set_setting("wall_battery", WALL_BATTERY[i].1);
+                return;
+            }
             Item::Vis(i) => {
                 ls::set_visibility(match i {
                     0 => ls::Visibility::Off,
@@ -882,11 +950,13 @@ impl Settings {
         }
         let name = match cur.and_then(|i| self.walls.get(i)) {
             Some((id, _)) if id == "gnome" => "Same as GNOME".to_string(),
+            Some((id, _)) if id == "sun" => "Live Sun".to_string(),
             Some((id, _)) => Path::new(id).file_stem().map(|s| s.to_string_lossy().replace(['-', '_'], " ")).unwrap_or_default(),
             None => "Lumen Default".into(),
         };
         c.text(&self.bold, &name, X0 + pw + 30.0, y + 40.0, 15.0, WHITE);
-        c.text(&self.font, "Shown on every display", X0 + pw + 30.0, y + 62.0, 12.0, DIM);
+        let sub = if self.v.wallpaper.as_deref() == Some("sun") { "Moves with the time of day and the music" } else { "Shown on every display" };
+        c.text(&self.font, sub, X0 + pw + 30.0, y + 62.0, 12.0, DIM);
         y += ph + 24.0 + 22.0;
         c.text(&self.bold, "Pictures", X0 + 4.0, y + 6.0, 13.0, WHITE);
         y += 18.0;
@@ -908,7 +978,28 @@ impl Settings {
             hits.push((Item::Wallpaper(i), x, ty, THUMB_W, THUMB_H));
         }
         let rows = self.walls.len().div_ceil(THUMBS_PER_ROW) as f32;
-        y + rows * (THUMB_H + THUMB_GAP)
+        let y = y + rows * (THUMB_H + THUMB_GAP);
+        if self.v.wallpaper.as_deref() != Some("sun") {
+            return y;
+        }
+        let get = |k: &str, d: &str| ls::setting(k).unwrap_or_else(|| d.to_string());
+        let on = |k: &str| get(k, "on") != "off";
+        let strength: f32 = get("wall_strength", "0.5").parse().unwrap_or(0.5);
+        let battery = get("wall_battery", "calm");
+        let groups = vec![(
+            "Live Sun",
+            vec![
+                ("Live".to_string(), Control::Switch(Item::WallLive, on("wall_live"))),
+                ("Follows the sun (else light / dark mode)".to_string(), Control::Switch(Item::WallSun, get("wall_daytime", "sun") == "sun")),
+                ("Moves with the music".to_string(), Control::Switch(Item::WallMusic, on("wall_music"))),
+                ("How much".to_string(), Control::Slider(Item::WallStrength, strength)),
+                (
+                    "On battery".to_string(),
+                    Control::Segments(WALL_BATTERY.iter().enumerate().map(|(i, (l, v))| (Item::WallBattery(i), l.to_string(), *v == battery)).collect()),
+                ),
+            ],
+        )];
+        self.draw_rows(c, y + 10.0, groups, hits)
     }
 
     /// The arrangement map, the display picker and the "Larger Text … More Space" choices.

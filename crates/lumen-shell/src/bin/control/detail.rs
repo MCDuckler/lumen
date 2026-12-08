@@ -86,6 +86,8 @@ pub enum Act {
     Profile(&'static str),
     DarkMode,
     NightShift,
+    /// The live sun wallpaper moving (settings wall_live).
+    LiveWall,
     NightSchedule,
     /// Media / sleep / shut down timer: (kind, minutes; 0 cancels).
     Timer(&'static str, u32),
@@ -293,6 +295,10 @@ impl Control {
                 let sub = if auto { "Scheduled, 21:00 to 07:00" } else { "Warmer colours" };
                 v.push(item(Some(Glyph::NightShift), "Night Shift", sub, Trail::Switch(ns), Act::NightShift));
                 v.push(item(None, "Turn On Every Night", "", Trail::Switch(auto), Act::NightSchedule));
+                if lumen_shell::localsend::setting("wallpaper").as_deref() == Some("sun") {
+                    let live = lumen_shell::localsend::setting("wall_live").as_deref() != Some("off");
+                    v.push(item(None, "Live Wallpaper", "Moves with the time of day and the music", Trail::Switch(live), Act::LiveWall));
+                }
                 if ns || auto {
                     v.push(Row::Slider { key: SliderKey::Warmth, title: "Warmth".into(), value: warmth() });
                 }
@@ -789,6 +795,12 @@ impl Control {
                 let on = lumen_shell::localsend::setting("night_shift").as_deref() == Some("on");
                 if !dry() {
                     lumen_shell::localsend::set_setting("night_shift", if on { "off" } else { "on" });
+                }
+            }
+            Act::LiveWall => {
+                let live = lumen_shell::localsend::setting("wall_live").as_deref() != Some("off");
+                if !dry() {
+                    lumen_shell::localsend::set_setting("wall_live", if live { "off" } else { "on" });
                 }
             }
             Act::NightSchedule => {

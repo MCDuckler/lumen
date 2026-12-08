@@ -42,6 +42,19 @@ New module `crates/lumen-comp/src/wallpaper/`:
 - `mod.rs`: `LiveWallpaper` ticks, decides whether a new frame is due per output, and renders
   into the cached wallpaper texture.
 
+## Status (2026-12-08, branch `wallpaper`, worktree ~/IdeaProjects/lumen-wall)
+Built: W0 fit (tools/wallpaper/fit.py → wallpaper/stops.rs), W1 shader sun (`wallpaper = sun`,
+`sun:day`, `sun:night`; `gnome` while GNOME's own is Dithered Sun), W2 time of day (solar
+elevation, night creeps in from the outside, ember core, sunset colours, blue hour, the sun sinks
+at the horizon), W3 Desk `Timeline` signal + Lumen listener + MPRIS fallback, W4 own clock
+(1 s idle, 30/60 fps only while music plays and the desktop is seen; blur re-made per sun frame,
+never `animating`), W5 settings keys + lumen-settings Live Sun rows + Control Center switch.
+Measured headless 2560×1600: blurred MAE vs. GNOME's picture 0.9 (night) / 1.1 (day).
+Dither: 8 px cells, transposed 4×4 Bayer; steps fitted to the grain, not bit-exact (the
+original's levels aren't a uniform per-channel quantiser).
+Not done: vblank-divided pacing, partial (damage) redraw, low-res layer (the shader pass is
+cheap; the full-frame redraw is the cost), lock-screen variant.
+
 ## 2. Phases
 
 ### W0 Fit the artwork (offline tool)
