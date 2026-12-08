@@ -66,6 +66,11 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json = "1"
 libc = "0.2"
+async-channel = "2"
+
+[[bin]]
+name = "lumen-polkit"
+path = "src/bin/polkit.rs"
 
 [[bin]]
 name = "lumen-share"

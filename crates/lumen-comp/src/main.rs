@@ -355,6 +355,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keep_alive.push(dir.join("lumen-sessiond").to_string_lossy().into_owned());
         // AirDrop (LocalSend-compatible) only in a real session: tests stay off the network.
         keep_alive.push(dir.join("lumen-drop").to_string_lossy().into_owned());
+        // The polkit agent registers with the system polkitd for this login session: real
+        // sessions only, or a nested test would answer the host session's password prompts.
+        keep_alive.push(dir.join("lumen-polkit").to_string_lossy().into_owned());
     }
     if data.state.config.wallpaper.is_none() && backend != "headless" {
         data.state.config.wallpaper = Some("gnome".into());
