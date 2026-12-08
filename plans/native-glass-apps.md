@@ -1,3 +1,6 @@
+**Design rule (2026-12-09): glass sparingly, as Tahoe does.** Window, toolbar and content solid;
+sidebar a lighter floating pane; glass for menus, popovers and floating controls only.
+
 # Every daily app on the real Liquid Glass pipeline
 
 Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from the compositor
@@ -30,7 +33,7 @@ Decided 2026-12-08 with the user: no per-app GTK forks. Glass can only come from
 - [ ] later: shell surfaces move from tiny-skia to the same toolkit
 
 ## L4 Replace / drop
-- [x] Firefox kept: session/firefox (userChrome + user.js widget.transparent-windows, install.sh
-      with backups, --remove) + glass-apps.conf `firefox`; installed 2026-12-08 in default-release
+- [x] Firefox kept: session/firefox, Safari look (solid toolbar, no window glass; 2026-12-09 user:
+      glass toolbox was "too much glass"). install.sh with backups, --remove
 - Discord flatpak → Vesktop only; Spotify → user decides (WetOwl Desk?)
 - Electron, JetBrains: frame + matched theme only
