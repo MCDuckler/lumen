@@ -47,8 +47,15 @@ pub(crate) fn sh(cmd: &str) -> String {
 }
 
 /// Tests set LUMEN_CC_DRY: nothing on the system changes, commands are only printed.
+/// Commands are only printed: LUMEN_CC_DRY, and always with fake data (LUMEN_CC_FAKE), so a
+/// test clicking toggles never reaches the real radios or settings.
+fn toggle_loop() -> bool {
+    std::env::var_os("LUMEN_CC_TOGGLE_LOOP").is_some()
+        && std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() % 2 == 1
+}
+
 pub(crate) fn dry() -> bool {
-    std::env::var_os("LUMEN_CC_DRY").is_some()
+    std::env::var_os("LUMEN_CC_DRY").is_some() || std::env::var_os("LUMEN_CC_FAKE").is_some()
 }
 
 /// Work for the background thread: the UI thread never waits on a process or D-Bus.
@@ -1082,6 +1089,7 @@ impl Control {
                 part.hash(&mut hs);
                 (q(hover), q(held), q(self.springs.peek(part_id(part) + 3))).hash(&mut hs);
                 (self.hover == Some(part), self.pressed == Some(part)).hash(&mut hs);
+                toggle_loop().hash(&mut hs);
                 if matches!(part, Part::Brightness | Part::Sound | Part::SoundIcon) {
                     (self.drag.map(q), self.hold.iter().map(|h| (h.0 as u8, q(h.1), h.2)).collect::<Vec<_>>(), self.status_seq).hash(&mut hs);
                 }
@@ -1106,7 +1114,10 @@ impl Control {
                 }
             }
             damage.push((x - m, y - m, w + 2.0 * m, ph + 2.0 * m));
-            let mut on_of = |on: bool| self.springs.get(part_id(part) + 3, on as u8 as f32);
+            // On/off blooms with a little overshoot (RELEASE).
+            // Tests: LUMEN_CC_TOGGLE_LOOP inverts every toggle each odd second (bloom frames).
+            let flip = toggle_loop();
+            let mut on_of = |on: bool| self.springs.get_with(part_id(part) + 3, (on ^ flip) as u8 as f32, presets::RELEASE);
             match part {
                 Part::Wifi => {
                     // owly has the card for Apple AirDrop: say so rather than "Not connected".
@@ -1322,8 +1333,13 @@ impl Control {
             c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover]);
         }
         let (cx, cy) = (x + 12.0 + 20.0, y + CELL_H / 2.0);
-        c.circle(cx, cy, 20.0, mix4([1.0, 1.0, 1.0, 0.16], [1.0, 1.0, 1.0, 1.0], on));
-        glyph_at(c, glyph, cx, cy, 40.0 * 0.46 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
+        // Off: a faint disc. Turning on, the white fill blooms out of the middle (and bulges a
+        // hair past the rim as the spring overshoots); turning off it sinks back in.
+        c.circle(cx, cy, 20.0, [1.0, 1.0, 1.0, 0.16 * (1.0 - on.clamp(0.0, 1.0))]);
+        if on > 0.003 {
+            c.circle(cx, cy, (20.0 * on).min(21.0), [1.0, 1.0, 1.0, (on * 1.6).min(1.0)]);
+        }
+        glyph_at(c, glyph, cx, cy, 40.0 * 0.46 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on.clamp(0.0, 1.0)));
         let tx = x + 62.0;
         let tw = w - (tx - x) - 12.0;
         let f = &self.bold;
@@ -1344,12 +1360,15 @@ impl Control {
     fn small(&self, c: &mut Canvas, x: f32, y: f32, w: f32, on: f32, hover: f32, held: f32, glyph: Glyph) {
         let _ = held;
         if on > 0.003 {
-            c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, on]);
+            // The fill grows out of the middle of the button.
+            let k = (0.6 + 0.4 * on).min(1.03);
+            let (fw, fh) = (w * k, CELL_H * k);
+            c.rounded_rect(x + (w - fw) / 2.0, y + (CELL_H - fh) / 2.0, fw, fh, TILE_R * k, [1.0, 1.0, 1.0, (on * 1.4).min(1.0)]);
         }
         if hover > 0.01 {
             c.rounded_rect(x, y, w, CELL_H, TILE_R, [1.0, 1.0, 1.0, 0.025 * hover * (1.0 - on)]);
         }
-        glyph_at(c, glyph, x + w / 2.0, y + CELL_H / 2.0, 23.0 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on));
+        glyph_at(c, glyph, x + w / 2.0, y + CELL_H / 2.0, 23.0 / 18.0, mix4([1.0, 1.0, 1.0, 1.0], ACCENT, on.clamp(0.0, 1.0)));
     }
 
     /// MacShell's CCPill: a 28 px glass pill with its label (12 px).
@@ -1688,7 +1707,7 @@ impl Widget for Control {
 
 
     fn animating(&self) -> bool {
-        self.anim.running() || std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
+        self.anim.running() || std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || std::env::var_os("LUMEN_CC_TOGGLE_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
     }
 
     fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
