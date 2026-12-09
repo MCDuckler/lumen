@@ -4,7 +4,7 @@
     Copyright 2026 the Lumen authors. MIT license.
   </copyright>
 
-  <interface name="lumen_glass_manager_v1" version="7">
+  <interface name="lumen_glass_manager_v1" version="8">
     <description summary="Liquid Glass behind client surfaces">
       Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
       compositor draws the glass from the live scene behind the surface; the client draws only
@@ -26,7 +26,7 @@
     </enum>
   </interface>
 
-  <interface name="lumen_glass_v1" version="7">
+  <interface name="lumen_glass_v1" version="8">
     <description summary="glass regions of one surface">
       Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
       surface-local, in logical pixels.
@@ -95,6 +95,17 @@
       <arg name="press" type="uint" summary="0..1000"/>
       <arg name="light_x" type="fixed"/>
       <arg name="light_y" type="fixed"/>
+    </request>
+
+    <request name="set_region_group" since="8">
+      <description summary="melt the last added region together with others of its group">
+        Regions of one surface with the same non-zero group are drawn as one piece of glass
+        whose shape is a smooth union of theirs: close together they fuse with a liquid neck,
+        moving apart they pull away from each other (SwiftUI's GlassEffectContainer). Lumen
+        merges the first two regions of a group; 0 = no group, the default. Double-buffered
+        like add_region.
+      </description>
+      <arg name="group" type="uint"/>
     </request>
 
     <event name="backdrop" since="2">

@@ -108,6 +108,9 @@ uniform vec4 u_tint;         // tintMix, dark (0..1, < 0 = from the backdrop), s
 uniform vec4 u_light;        // rim, rimTint, flatInner, shadowAmt
 uniform vec4 u_border;       // CornerBorder: rgb (wallpaper colour, already lifted), amount (0 = none)
 uniform vec4 u_interact;     // hover 0..1, press 0..1, light point (output px from the rect's corner)
+uniform vec4 u_shape_a;      // merged glass (v8 groups): two rects (output px), u_rect their bounds
+uniform vec4 u_shape_b;
+uniform vec4 u_shape_r;      // radius a, radius b, melt reach k (output px), 1 = merged
 
 // MacShell's lift of a colour for the border (as set_wallpaper_colour does on the CPU): same
 // hue, saturation held in 0.28..0.75 unless grey (< 0.06), lightness l / 2 + 0.5 in 0.66..0.86.
@@ -131,6 +134,21 @@ float roundBox(vec2 q, vec2 hs, float r) {
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }
 
+// Polynomial smooth minimum: the two distances blend within k of each other (liquid neck).
+float smin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+// Distance to the merged shape (logical px), for groups.
+float meltSd(vec2 p, float S) {
+    vec2 ha = u_shape_a.zw * 0.5 / S;
+    vec2 hb = u_shape_b.zw * 0.5 / S;
+    float a = roundBox(p - (u_shape_a.xy / S + ha), ha, min(u_shape_r.x / S, min(ha.x, ha.y)));
+    float b = roundBox(p - (u_shape_b.xy / S + hb), hb, min(u_shape_r.y / S, min(hb.x, hb.y)));
+    return smin(a, b, max(u_shape_r.z / S, 0.5));
+}
+
 vec3 backdrop(vec2 px) {
     vec2 uv = px * u_scale / u_tex_size;
     return texture2D(tex, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
@@ -150,11 +168,12 @@ void main() {
     vec2 centre = u_rect.xy / S + hs;
     vec2 q = p - centre;
     float r = min(u_radius / S, min(hs.x, hs.y));
-    float sd = roundBox(q, hs, r);
+    bool melt = u_shape_r.w > 0.5;
+    float sd = melt ? meltSd(p, S) : roundBox(q, hs, r);
     float cov = clamp(0.5 - sd * S, 0.0, 1.0);
 
     // Soft drop shadow, visible outside the glass.
-    float sds = roundBox(q - vec2(0.0, 3.0), hs, r);
+    float sds = melt ? meltSd(p - vec2(0.0, 3.0), S) : roundBox(q - vec2(0.0, 3.0), hs, r);
     float shadow = 0.30 * u_light.w * (1.0 - smoothstep(-2.0, 9.0, sds));
     if (cov <= 0.0) {
         gl_FragColor = vec4(0.0, 0.0, 0.0, shadow) * alpha;
@@ -166,6 +185,14 @@ void main() {
     vec2 sg = vec2(q.x >= 0.0 ? 1.0 : -1.0, q.y >= 0.0 ? 1.0 : -1.0);
     vec2 m = max(d2, 0.0);
     vec2 g = (length(m) > 1e-4) ? normalize(m) * sg : ((d2.x > d2.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y));
+    if (melt) {
+        // The merged shape's outward direction: its distance field's gradient.
+        vec2 e = vec2(0.5, 0.0);
+        vec2 gr = vec2(meltSd(p + e.xy, S) - meltSd(p - e.xy, S), meltSd(p + e.yx, S) - meltSd(p - e.yx, S));
+        g = length(gr) > 1e-5 ? normalize(gr) : vec2(0.0, -1.0);
+        // The bezel follows the smaller piece's height.
+        hs = vec2(hs.x, min(u_shape_a.w, u_shape_b.w) * 0.5 / S);
+    }
 
     // Pointer interaction (lumen_glass_v1 v7): where the light comes from, how much.
     float hov = u_interact.x;
@@ -174,7 +201,7 @@ void main() {
     vec2 lp = (u_rect.xy + u_interact.zw) / S;
 
     // Convex squircle bezel -> surface normal.
-    float bezel = min(u_rect.w / S * 0.36, u_optics.x);
+    float bezel = min(hs.y * 0.72, u_optics.x);
     float bz = max(bezel, 1.0) * 1.45;
     float u = clamp(t / bz, 0.0, 1.0);
     float om = 1.0 - u;
@@ -333,6 +360,9 @@ impl Programs {
             UniformName::new("u_tint", UniformType::_4f),
             UniformName::new("u_light", UniformType::_4f),
             UniformName::new("u_interact", UniformType::_4f),
+            UniformName::new("u_shape_a", UniformType::_4f),
+            UniformName::new("u_shape_b", UniformType::_4f),
+            UniformName::new("u_shape_r", UniformType::_4f),
             UniformName::new("u_border", UniformType::_4f),
         ];
         let clip = [

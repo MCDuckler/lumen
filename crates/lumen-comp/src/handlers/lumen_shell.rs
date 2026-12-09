@@ -33,6 +33,8 @@ pub struct Region {
     /// v7 set_region_state: hover 0..1, press 0..1, light point (logical px from the
     /// region's top-left corner).
     pub interact: [f32; 4],
+    /// v8 set_region_group: regions with the same non-zero group melt together.
+    pub group: u32,
 }
 
 #[derive(Debug, Default)]
@@ -98,7 +100,7 @@ pub fn commit(surface: &WlSurface) {
 }
 
 pub fn init_globals(dh: &DisplayHandle) {
-    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(7, ());
+    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(8, ());
     dh.create_global::<Lumen, LumenShellV1, ()>(3, ());
 }
 
@@ -174,7 +176,7 @@ impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
                 let pieces = crate::handlers::background_effect::pieces(&rects);
                 glass_state(surface, |g| {
                     for (r, radius) in pieces {
-                        g.pending.push(Region { x: r.loc.x, y: r.loc.y, w: r.size.w, h: r.size.h, radius: radius.max(0) as u32, material, alpha: 1.0, interact: [0.0; 4] });
+                        g.pending.push(Region { x: r.loc.x, y: r.loc.y, w: r.size.w, h: r.size.h, radius: radius.max(0) as u32, material, alpha: 1.0, interact: [0.0; 4], group: 0 });
                     }
                     g.dirty = true;
                 });
@@ -182,7 +184,7 @@ impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
             lumen_glass_v1::Request::AddRegion { x, y, width, height, radius, material } => {
                 let material = material_of(material);
                 glass_state(surface, |g| {
-                    g.pending.push(Region { x, y, w: width.max(0), h: height.max(0), radius, material, alpha: 1.0, interact: [0.0; 4] });
+                    g.pending.push(Region { x, y, w: width.max(0), h: height.max(0), radius, material, alpha: 1.0, interact: [0.0; 4], group: 0 });
                     g.dirty = true;
                 });
             }
@@ -195,6 +197,12 @@ impl Dispatch<LumenGlassV1, WlSurface> for Lumen {
             lumen_glass_v1::Request::SetRegionState { hover, press, light_x, light_y } => glass_state(surface, |g| {
                 if let Some(r) = g.pending.last_mut() {
                     r.interact = [(hover.min(1000) as f32) / 1000.0, (press.min(1000) as f32) / 1000.0, light_x as f32, light_y as f32];
+                    g.dirty = true;
+                }
+            }),
+            lumen_glass_v1::Request::SetRegionGroup { group } => glass_state(surface, |g| {
+                if let Some(r) = g.pending.last_mut() {
+                    r.group = group;
                     g.dirty = true;
                 }
             }),

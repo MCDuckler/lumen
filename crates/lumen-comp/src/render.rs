@@ -59,10 +59,52 @@ pub struct GlassRegion {
     /// Pointer interaction (v7): hover 0..1, press 0..1, light point in physical px from the
     /// rect's top-left corner.
     pub interact: [f32; 4],
+    /// v8 group (0 = none); regions of one surface with the same group melt together.
+    pub group: u32,
+    /// Two merged shapes (rect, radius; output px): `rect` is then their bounds and the glass
+    /// takes the smooth union of the two as its shape.
+    pub shapes: Option<[(Rectangle<f64, Physical>, f64); 2]>,
 }
 
 /// No pointer on it.
 pub const IDLE: [f32; 4] = [0.0; 4];
+
+/// How far (logical px) the smooth union of a group reaches: shapes closer than this fuse.
+pub const MELT: f64 = 14.0;
+
+/// Melts each group among `regions` (one surface's, from `from` on): the first two regions of a
+/// group become one region over their bounds with both shapes, when they are close enough to
+/// touch through the smooth union; otherwise both stay as they are.
+pub fn melt_groups(regions: &mut Vec<GlassRegion>, from: usize, scale: f64) {
+    let k = MELT * scale;
+    let mut i = from;
+    while i < regions.len() {
+        let gid = regions[i].group;
+        if gid == 0 || regions[i].shapes.is_some() {
+            i += 1;
+            continue;
+        }
+        if let Some(j) = (i + 1..regions.len()).find(|&j| regions[j].group == gid) {
+            let (a, b) = (regions[i].rect, regions[j].rect);
+            let gap_x = (b.loc.x - (a.loc.x + a.size.w)).max(a.loc.x - (b.loc.x + b.size.w)).max(0.0);
+            let gap_y = (b.loc.y - (a.loc.y + a.size.h)).max(a.loc.y - (b.loc.y + b.size.h)).max(0.0);
+            if gap_x.hypot(gap_y) < k {
+                let (x0, y0) = (a.loc.x.min(b.loc.x), a.loc.y.min(b.loc.y));
+                let (x1, y1) = ((a.loc.x + a.size.w).max(b.loc.x + b.size.w), (a.loc.y + a.size.h).max(b.loc.y + b.size.h));
+                let other = regions.remove(j);
+                let r = &mut regions[i];
+                let bounds = Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into());
+                // The light point stays where it was on the first shape.
+                r.interact[2] += (a.loc.x - x0) as f32;
+                r.interact[3] += (a.loc.y - y0) as f32;
+                r.shapes = Some([(a, r.radius), (b, other.radius)]);
+                r.rect = bounds;
+                r.alpha = r.alpha.max(other.alpha);
+            }
+        }
+        i += 1;
+    }
+}
 
 #[derive(Default)]
 pub struct Pipeline {
@@ -342,7 +384,7 @@ impl Pipeline {
                     let (w, h) = sw.size();
                     let (w, h) = (w as f64 * scale, h as f64 * scale);
                     let rect = Rectangle::<f64, Physical>::new(((size.w as f64 - w) / 2.0, (size.h as f64 - h) / 2.0).into(), (w, h).into());
-                    regions.push(GlassRegion { rect, radius: crate::switcher::RADIUS as f64 * scale, material: Material::SLAB, alpha: 1.0, interact: IDLE });
+                    regions.push(GlassRegion { rect, radius: crate::switcher::RADIUS as f64 * scale, material: Material::SLAB, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
                     switcher = Some((rect, tex.clone()));
                 }
             }
@@ -360,7 +402,7 @@ impl Pipeline {
             let (w, h) = (r.size.w * k, r.size.h * k);
             let loc = Point::<f64, smithay::utils::Logical>::from((r.loc.x + (r.size.w - w) / 2.0 - geo.loc.x as f64, r.loc.y + (r.size.h - h) / 2.0 - geo.loc.y as f64));
             let phys = Rectangle::<f64, smithay::utils::Logical>::new(loc, (w, h).into()).to_physical(scale);
-            regions.push(GlassRegion { rect: phys, radius: 14.0 * scale, material: Material::CLEAR, alpha: (0.85 * e) as f32, interact: IDLE });
+            regions.push(GlassRegion { rect: phys, radius: 14.0 * scale, material: Material::CLEAR, alpha: (0.85 * e) as f32, interact: IDLE, group: 0, shapes: None });
         }
         // The volume / brightness HUD, top right under the menu bar.
         let mut osd: Option<(Rectangle<f64, Physical>, GlesTexture, f32)> = None;
@@ -379,7 +421,7 @@ impl Pipeline {
                     // Slides up a little as it fades.
                     let y = (crate::osd::TOP as f64 - 6.0 * (1.0 - alpha as f64)) * scale;
                     let rect = Rectangle::<f64, Physical>::new((x, y).into(), (w, h).into());
-                    regions.push(GlassRegion { rect, radius: h / 2.0, material: Material::SLAB, alpha, interact: IDLE });
+                    regions.push(GlassRegion { rect, radius: h / 2.0, material: Material::SLAB, alpha, interact: IDLE, group: 0, shapes: None });
                     osd = Some((rect, tex.clone(), alpha));
                 }
             }
@@ -833,6 +875,17 @@ fn measure_backdrops(renderer: &mut GlesRenderer, blurred: &GlesTexture, output:
     }
 }
 
+/// Merged shape `i` of a region as (x, y, w, h) in output px (zeros when not merged).
+fn shape_uniform(region: &GlassRegion, i: usize) -> [f32; 4] {
+    match region.shapes {
+        Some(sh) => {
+            let r = sh[i].0;
+            [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]
+        }
+        None => [0.0; 4],
+    }
+}
+
 fn draw_glass(
     frame: &mut GlesFrame<'_, '_>,
     blurred: &GlesTexture,
@@ -918,6 +971,12 @@ fn draw_glass_clipped(
             Uniform::new("u_light", [m.rim, m.rim_tint, m.flat_inner, m.shadow]),
             Uniform::new("u_border", { let c = crate::glass::border_colour(); [c[0], c[1], c[2], m.border] }),
             Uniform::new("u_interact", region.interact),
+            Uniform::new("u_shape_a", shape_uniform(region, 0)),
+            Uniform::new("u_shape_b", shape_uniform(region, 1)),
+            Uniform::new("u_shape_r", match region.shapes {
+                Some([(_, ra), (_, rb)]) => [ra as f32, rb as f32, (MELT * scale) as f32, 1.0],
+                None => [0.0; 4],
+            }),
         ],
     )
 }
@@ -1210,11 +1269,13 @@ fn surface_blur_rects(
                 Rectangle::new(loc, (r.size.w * k, r.size.h * k).into())
             };
             // Lumen's own apps (Settings) as windows: each region with the material it asked for.
+            let start = out.len();
             for g in crate::handlers::lumen_shell::regions_in(states) {
                 let rect = place(Rectangle::new((g.x, g.y).into(), (g.w, g.h).into()));
                 let f = (scale * k) as f32;
-                out.push(GlassRegion { rect, radius: g.radius as f64 * scale * k, material: g.material, alpha: g.alpha, interact: [g.interact[0], g.interact[1], g.interact[2] * f, g.interact[3] * f] });
+                out.push(GlassRegion { rect, radius: g.radius as f64 * scale * k, material: g.material, alpha: g.alpha, interact: [g.interact[0], g.interact[1], g.interact[2] * f, g.interact[3] * f], group: g.group, shapes: None });
             }
+            melt_groups(&mut out, start, scale * k);
             let rects = crate::handlers::background_effect::blur_rects(states);
             if rects.is_empty() {
                 return;
@@ -1227,7 +1288,7 @@ fn surface_blur_rects(
             // KDE blur's "whole surface": the surface's own size, with our window corners.
             if rects.iter().any(|r| r.size.w >= crate::handlers::background_effect::WHOLE) {
                 let rect = place(Rectangle::from_size(surface_size));
-                out.push(GlassRegion { rect, radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE });
+                out.push(GlassRegion { rect, radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
                 return;
             }
             // GTK sends the union of every widget on glass (a rounded shape as a stack of rows).
@@ -1236,7 +1297,7 @@ fn surface_blur_rects(
             for (bbox, radius) in crate::handlers::background_effect::pieces(&rects) {
                 let whole = bbox.size.w * 10 >= surface_size.w * 9 && bbox.size.h * 10 >= surface_size.h * 9;
                 let material = if whole { Material::WINDOW } else { Material::SIDEBAR };
-                out.push(GlassRegion { rect: place(bbox), radius: radius as f64 * scale * k, material, alpha: 1.0, interact: IDLE });
+                out.push(GlassRegion { rect: place(bbox), radius: radius as f64 * scale * k, material, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
             }
         },
         |_, _, _| true,
@@ -1525,7 +1586,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let mut blur = window_blur_rects(&window, render_loc, centre, k, scale);
         // Apps listed in glass-apps.conf that ask for nothing get window glass behind them.
         if blur.is_empty() && crate::manage::app_id_of(&window).is_some_and(|a| crate::app_glass::wants(&a)) {
-            blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE });
+            blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
         }
         let (over, blur): (Vec<GlassRegion>, Vec<GlassRegion>) = blur.into_iter().partition(|g| g.material.frost == crate::glass::Frost::Sharp);
         out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
@@ -1607,6 +1668,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
             has_bar |= anchor.contains(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
             has_dock |= anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::LEFT | Anchor::RIGHT);
             let pop = pop_anim(surface);
+            let start = out.len();
             for r in regions {
                 let mut rect = Rectangle::<f64, smithay::utils::Logical>::new(
                     ((geo.loc.x + r.x) as f64, (geo.loc.y + r.y) as f64).into(),
@@ -1626,9 +1688,10 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 }
                 if r.alpha > 0.0 {
                     let f = scale as f32;
-                    out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: r.alpha, interact: [r.interact[0], r.interact[1], r.interact[2] * f, r.interact[3] * f] });
+                    out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: r.alpha, interact: [r.interact[0], r.interact[1], r.interact[2] * f, r.interact[3] * f], group: r.group, shapes: None });
                 }
             }
+            melt_groups(&mut out, start, scale);
         }
     }
     if state.config.demo {
@@ -1640,7 +1703,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 radius: 0.0,
                 material: Material::BAR,
                 alpha: 1.0,
-                interact: IDLE,
+                interact: IDLE, group: 0, shapes: None,
             });
         }
         if !has_dock {
@@ -1657,7 +1720,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 radius: radius * s,
                 material: Material::SLAB,
                 alpha: 1.0,
-                interact: IDLE,
+                interact: IDLE, group: 0, shapes: None,
             });
         }
     }
