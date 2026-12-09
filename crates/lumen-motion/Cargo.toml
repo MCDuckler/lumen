@@ -1,0 +1,8 @@
+[package]
+name = "lumen-motion"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Lumen's motion model: Apple-style springs (response + damping ratio) shared by the shell and the apps"
+
+[dependencies]

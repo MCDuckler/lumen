@@ -52,6 +52,7 @@ path = "src/bin/calendar.rs"
 [dependencies]
 openssl = "0.10"
 lumen-protocols = { path = "../lumen-protocols", features = ["client"] }
+lumen-motion = { path = "../lumen-motion" }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
 calloop = "0.14"

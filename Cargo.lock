@@ -1431,6 +1431,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-motion"
+version = "0.1.0"
+
+[[package]]
 name = "lumen-protocols"
 version = "0.1.0"
 dependencies = [
@@ -1453,6 +1457,7 @@ dependencies = [
  "freedesktop-icons",
  "image",
  "libc",
+ "lumen-motion",
  "lumen-protocols",
  "openssl",
  "pam",

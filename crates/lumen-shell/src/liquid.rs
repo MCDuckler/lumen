@@ -5,89 +5,53 @@
 //! Everything draws on a [`Canvas`] in logical units. Motion comes from [`Springs`], keyed by
 //! the caller's ids; widgets redraw while `Springs::moving()`.
 
-use std::{collections::HashMap, time::Instant};
 
 
 use crate::ui::{Canvas, Color};
 
 pub const ACCENT: Color = [0.04, 0.52, 1.0, 1.0];
 
-/// A damped spring toward `target` (slight overshoot, like Tahoe's controls).
-#[derive(Debug, Clone, Copy)]
-pub struct Spring {
-    pub x: f32,
-    pub v: f32,
-    pub target: f32,
-}
+pub use lumen_motion::{presets, Params, Spring};
 
-impl Spring {
-    pub fn new(x: f32) -> Self {
-        Spring { x, v: 0.0, target: x }
-    }
-
-    fn step(&mut self, dt: f32, stiffness: f32, damping: f32) {
-        // Semi-implicit Euler in small steps: stable at any frame rate.
-        let mut left = dt.min(0.1);
-        while left > 0.0 {
-            let h = left.min(1.0 / 240.0);
-            let a = stiffness * (self.target - self.x) - damping * self.v;
-            self.v += a * h;
-            self.x += self.v * h;
-            left -= h;
-        }
-        if self.settled() {
-            self.x = self.target;
-            self.v = 0.0;
-        }
-    }
-
-    pub fn settled(&self) -> bool {
-        (self.target - self.x).abs() < 0.001 && self.v.abs() < 0.01
-    }
-}
-
-/// Springs by id, advanced once per frame by [`Springs::frame`].
+/// Springs by id, advanced once per frame by [`Springs::frame`]: lumen-motion's, keyed by
+/// `u64`, moving as the shell always did (stiffness 380, damping 26 = `presets::SHELL`) unless a
+/// call asks for another motion with [`Springs::get_with`].
 #[derive(Debug, Default)]
-pub struct Springs {
-    map: HashMap<u64, Spring>,
-    last: Option<Instant>,
-}
+pub struct Springs(lumen_motion::Springs<u64>);
 
 impl Springs {
     /// Advances every spring by the time since the last frame.
     pub fn frame(&mut self) {
-        let now = Instant::now();
-        let dt = self.last.map(|l| (now - l).as_secs_f32()).unwrap_or(0.0);
-        self.last = Some(now);
-        for s in self.map.values_mut() {
-            s.step(dt, 380.0, 26.0);
-        }
+        self.0.frame();
     }
 
     /// The current value of spring `id`, now heading for `target` (created there).
     pub fn get(&mut self, id: u64, target: f32) -> f32 {
-        let s = self.map.entry(id).or_insert_with(|| Spring::new(target));
-        s.target = target;
-        s.x
+        self.0.get(id, target)
+    }
+
+    /// Like [`get`](Self::get) with its own motion (a preset from lumen-motion).
+    pub fn get_with(&mut self, id: u64, target: f32, params: Params) -> f32 {
+        self.0.get_with(id, target, params)
     }
 
     /// A spring with this id exists.
     pub fn has(&self, id: u64) -> bool {
-        self.map.contains_key(&id)
+        self.0.has(&id)
     }
 
     /// The current value without touching the target (0 if unknown).
     pub fn peek(&self, id: u64) -> f32 {
-        self.map.get(&id).map(|s| s.x).unwrap_or(0.0)
+        self.0.peek(&id)
     }
 
     /// Set at once, no motion.
     pub fn snap(&mut self, id: u64, value: f32) {
-        self.map.insert(id, Spring::new(value));
+        self.0.snap(id, value);
     }
 
     pub fn moving(&self) -> bool {
-        self.map.values().any(|s| !s.settled())
+        self.0.moving()
     }
 }
 
