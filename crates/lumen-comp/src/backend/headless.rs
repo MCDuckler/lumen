@@ -197,6 +197,16 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
+                // `wheel:X,Y,N` turns the mouse wheel N notches there (positive = down);
+                // `finger:X,Y,DY` is one touchpad scroll event of DY px (several in a row =
+                // a swipe; a pause = the fingers lifted).
+                if let Some((v, finger)) = p.strip_prefix("wheel:").map(|v| (v, false)).or_else(|| p.strip_prefix("finger:").map(|v| (v, true))) {
+                    let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if n.len() == 3 {
+                        test_scroll(state, (n[0], n[1]), n[2], finger, (t * 1000.0) as u32);
+                    }
+                    continue;
+                }
                 // `move:X,Y` moves the pointer; `down:X,Y` / `up:X,Y` move there and press or
                 // release the left button (to look at a held control).
                 if let Some((v, kind)) = p
@@ -311,6 +321,23 @@ fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
         pointer.button(state, &ButtonEvent { button, state: st, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
     }
+}
+
+/// Test input: a scroll at `at`: `amount` wheel notches, or (finger) one touchpad event of
+/// `amount` px.
+fn test_scroll(state: &mut Lumen, at: (f64, f64), amount: f64, finger: bool, time: u32) {
+    use smithay::{backend::input::{Axis, AxisSource}, input::pointer::{AxisFrame, MotionEvent}, utils::SERIAL_COUNTER};
+    let pointer = state.seat.get_pointer().unwrap();
+    let under = state.surface_under(at.into());
+    pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
+    pointer.frame(state);
+    let frame = if finger {
+        AxisFrame::new(time).source(AxisSource::Finger).value(Axis::Vertical, amount)
+    } else {
+        AxisFrame::new(time).source(AxisSource::Wheel).value(Axis::Vertical, amount * 15.0).v120(Axis::Vertical, (amount * 120.0) as i32)
+    };
+    pointer.axis(state, frame);
+    pointer.frame(state);
 }
 
 /// Test input: pointer to `at`, then 1 = press / 2 = release the left button (0 = just move).
