@@ -1166,6 +1166,9 @@ pub struct WindowDraw {
     /// We round and shadow it: the client draws no shadow margin of its own and is not
     /// maximised/fullscreen.
     decorate: bool,
+    /// Corner radius, logical px: Tahoe's 26, none while zoomed (the corners would show the
+    /// wallpaper under the menu bar and at the screen's edges).
+    radius: f64,
     focused: bool,
     alpha: f32,
     /// Scale applied (open animation, Mission Control): corners shrink with it.
@@ -1220,7 +1223,7 @@ fn draw_window_blur(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Prog
             let window_glass = region.material.bezel == Material::WINDOW.bezel && region.material.border == Material::WINDOW.border;
             if window_glass {
                 region.rect = f;
-                region.radius = WINDOW_RADIUS * scale * w.k;
+                region.radius = w.radius * scale * w.k;
                 clip = Some(i);
             } else {
                 region.rect = i;
@@ -1372,7 +1375,7 @@ fn draw_window(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs,
         }
         return Ok(());
     }
-    let radius = (WINDOW_RADIUS * scale * w.k) as f32;
+    let radius = (w.radius * scale * w.k) as f32;
     // Shadow: focused windows lift higher, like macOS.
     let (layers, offset) = if w.focused {
         ([0.22f32, 3.0 * scale as f32, 0.45, 34.0 * scale as f32], 14.0 * scale as f32)
@@ -1592,7 +1595,8 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
             blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
         }
         let (over, blur): (Vec<GlassRegion>, Vec<GlassRegion>) = blur.into_iter().partition(|g| g.material.frost == crate::glass::Frost::Sharp);
-        out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
+        let radius = if crate::wm::is_maximized(&window) { 0.0 } else { WINDOW_RADIUS };
+        out.push(WindowDraw { elems, frame, decorate: !tiled, radius, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.
     state.closing.borrow_mut().retain(|c| c.progress().is_some());
@@ -1645,7 +1649,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let w = (frame.size.w as f64 * k).round() as i32;
         let h = (frame.size.h as f64 * k).round() as i32;
         frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
-        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None, over: Vec::new(), over_backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: c.decorate, radius: WINDOW_RADIUS, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None, over: Vec::new(), over_backdrop: None });
     }
     state.animating.set(animating);
     (below, out)
