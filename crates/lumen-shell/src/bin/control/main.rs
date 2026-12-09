@@ -1141,7 +1141,7 @@ impl Control {
                 };
                 for i in 0..3u64 {
                     let on = down == Some(i as usize);
-                    self.springs.get_with(part_id(part) + 6 + i, on as u8 as f32, if on { presets::PRESS } else { presets::RELEASE });
+                    self.springs.get_with(part_id(part) + 6 + i, on as u8 as f32, presets::PLAYER);
                 }
             }
             let key = {

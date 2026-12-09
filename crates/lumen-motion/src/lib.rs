@@ -36,19 +36,23 @@ impl Params {
     }
 }
 
-/// The named motions (see plans/glass-interaction.md). Tuned against MacShell captures.
+/// The named motions (see plans/glass-interaction.md). Each is a least-squares fit of a spring
+/// to the matching MacShell easing curve (Qt OutBack, durations and overshoots from its QML):
+/// time to 90 % within about a frame, overshoot within a few percent.
 pub mod presets {
     use super::Params;
-    /// Hover highlight in and out.
-    pub const HOVER: Params = Params::new(0.18, 1.0);
-    /// Pressing down.
-    pub const PRESS: Params = Params::new(0.22, 0.85);
-    /// Springing back after a press: one visible bounce.
-    pub const RELEASE: Params = Params::new(0.38, 0.62);
-    /// A sliding selection lens: the leading edge runs ahead...
-    pub const LENS_LEAD: Params = Params::new(0.26, 0.70);
-    /// ...and the trailing edge lags, so the lens stretches while it moves.
-    pub const LENS_TRAIL: Params = Params::new(0.40, 0.90);
+    /// Hover in and out (GlassSlider hoverT: 220 ms, OutBack 2.2).
+    pub const HOVER: Params = Params::new(0.18, 0.53);
+    /// Pressing down (GlassSlider pressT held: 420 ms, OutBack 3.0).
+    pub const PRESS: Params = Params::new(0.33, 0.43);
+    /// Springing back after a press (pressT released: 300 ms, OutBack 3.0).
+    pub const RELEASE: Params = Params::new(0.25, 0.42);
+    /// A sliding selection lens: the leading edge runs ahead (GlassSwitch: 300 ms, OutBack 1.7)...
+    pub const LENS_LEAD: Params = Params::new(0.23, 0.65);
+    /// ...and the trailing edge lags, so the lens stretches while it moves (440 ms, OutBack 0.9).
+    pub const LENS_TRAIL: Params = Params::new(0.30, 0.93);
+    /// Glyph buttons pressed and let go (PlayerBtn scale: 180 ms, OutBack).
+    pub const PLAYER: Params = Params::new(0.15, 0.62);
     /// Shape changes: search button to field, menus opening, tile to panel.
     pub const MORPH: Params = Params::new(0.40, 0.84);
     /// Cross-fades of content.
@@ -233,7 +237,7 @@ mod tests {
             s.step(1.0 / 240.0);
             peak = peak.max(s.value);
         }
-        assert!(peak > 1.02 && peak < 1.15, "peak {peak}");
+        assert!(peak > 1.10 && peak < 1.30, "peak {peak}");
         let mut s = Spring::new(0.0, presets::MORPH);
         s.target = 1.0;
         for _ in 0..20 {
