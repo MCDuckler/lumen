@@ -146,6 +146,11 @@ pub trait Widget: Sized + 'static {
     fn size(&self, shell: &ShellModel) -> (u32, u32);
     fn draw(&mut self, canvas: &mut Canvas, shell: &ShellModel, w: u32, h: u32);
     fn glass(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect>;
+    /// The glass with how the pointer interacts with each region (lumen_glass_v1 v7: hover,
+    /// press 0..1, light point in px from the region's corner); by default none does.
+    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
+        self.glass(shell, w, h).into_iter().map(|r| (r, None)).collect()
+    }
     /// Dock icons: (window id, x, y, w, h) in surface coordinates, for the minimise animation.
     fn icon_rects(&self, _shell: &ShellModel) -> Vec<(u32, i32, i32, i32, i32)> {
         Vec::new()
@@ -548,10 +553,15 @@ impl<W: Widget> App<W> {
         let surface = self.layer.wl_surface();
         if let Some(glass) = &self.glass {
             glass.clear();
-            for r in self.widget.glass(&self.model, w, h) {
+            for (r, live) in self.widget.glass_live(&self.model, w, h) {
                 glass.add_region(r.x, r.y, r.w, r.h, r.radius, r.material);
                 if r.alpha < 1.0 && glass.version() >= 3 {
                     glass.set_region_alpha((r.alpha.clamp(0.0, 1.0) * 1000.0).round() as u32);
+                }
+                if let (Some([hv, pr, lx, ly]), true) = (live, glass.version() >= 7) {
+                    if hv > 0.001 || pr > 0.001 {
+                        glass.set_region_state((hv.clamp(0.0, 1.0) * 1000.0) as u32, (pr.clamp(0.0, 1.0) * 1000.0) as u32, lx as f64, ly as f64);
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! panel (detail.rs) with lists read on a thread (data.rs). Escape goes back, then closes.
 
 use lumen_protocols::client::lumen_glass_v1::Material;
+use lumen_shell::liquid::presets;
 use lumen_shell::{
     layer::{self, Ctl, GlassRect, ShellModel, Spec, Widget},
     liquid::Springs,
@@ -605,6 +606,8 @@ struct Control {
     bold: Font,
     st: Status,
     hover: Option<Part>,
+    /// Where the pointer is (surface px), for the glass light.
+    pointer: Option<(f32, f32)>,
     /// The part the left button went down on.
     pressed: Option<Part>,
     /// A slider's value while it is dragged (wins over the polled status).
@@ -908,7 +911,7 @@ fn tile_module(p: Part) -> Option<Module> {
 }
 
 impl Control {
-    fn glass_rects(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<GlassRect> {
+    fn glass_rects(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
         let m = if self.detail.is_some() { self.springs.peek(S_MORPH).clamp(0.0, 1.2) } else { 0.0 };
         let grid_a = (1.0 - m * 1.4).clamp(0.0, 1.0);
         let mut v = Vec::new();
@@ -917,37 +920,50 @@ impl Control {
                 if part == Part::SoundIcon {
                     continue;
                 }
-                let held = self.springs.peek(part_id(part) + 2).clamp(0.0, 1.0);
+                let held_raw = self.springs.peek(part_id(part) + 2);
+                let held = held_raw.clamp(0.0, 1.0);
                 let sliders = matches!(part, Part::Brightness | Part::Sound);
-                let k = if sliders { 0.0 } else { 0.03 * held };
+                // Pressed glass swells (Tahoe), overshooting a little as it springs back.
+                let k = if sliders { 0.0 } else { -0.035 * held_raw.max(-0.5) };
+                let light = (self.springs.peek(part_id(part) + 4), self.springs.peek(part_id(part) + 5));
+                let hv = self.springs.peek(part_id(part) + 1).clamp(0.0, 1.0);
+                let live = |rx: i32, ry: i32| Some([hv, held, light.0 - rx as f32, light.1 - ry as f32]);
                 let (dx, dy) = (w * k / 2.0, ph * k / 2.0);
                 let (r, mat) = match part {
                     Part::Brightness | Part::Sound => (SLIDER_R, Material::Clear),
                     Part::Settings | Part::Lock | Part::PowerMenu => (PILL_H / 2.0, Material::Button),
                     _ => (TILE_R, Material::Clear),
                 };
-                v.push(GlassRect {
-                    x: (x + dx).round() as i32,
-                    y: (y + dy).round() as i32,
-                    w: (w - 2.0 * dx).round() as i32,
-                    h: (ph - 2.0 * dy).round() as i32,
-                    radius: r.min((ph - 2.0 * dy) / 2.0).round() as u32,
-                    material: mat,
-                    alpha: grid_a,
-                });
+                let (rx, ry) = ((x + dx).round() as i32, (y + dy).round() as i32);
+                v.push((
+                    GlassRect {
+                        x: rx,
+                        y: ry,
+                        w: (w - 2.0 * dx).round() as i32,
+                        h: (ph - 2.0 * dy).round() as i32,
+                        radius: r.min((ph - 2.0 * dy) / 2.0).round() as u32,
+                        material: mat,
+                        alpha: grid_a,
+                    },
+                    if sliders { live(rx, ry).map(|[h, _, lx, ly]| [h * 0.6, 0.0, lx, ly]) } else { live(rx, ry) },
+                ));
                 if sliders && held > 0.02 {
                     let v_now = self.slider_value(part);
                     let tw = (w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 } - 28.0 - 26.0).max(1.0);
                     let (kx, ky, kw, kh, rad) = knob_rect(x + TRACK_X, tw, y + TRACK_CY, v_now, 1.0, held);
-                    v.push(GlassRect {
-                        x: kx.round() as i32,
-                        y: ky.round() as i32,
-                        w: kw.round() as i32,
-                        h: kh.round() as i32,
-                        radius: rad.round() as u32,
-                        material: Material::Button,
-                        alpha: grid_a * (held * 1.6).min(1.0),
-                    });
+                    // The held knob is a lens, lit from its middle.
+                    v.push((
+                        GlassRect {
+                            x: kx.round() as i32,
+                            y: ky.round() as i32,
+                            w: kw.round() as i32,
+                            h: kh.round() as i32,
+                            radius: rad.round() as u32,
+                            material: Material::Button,
+                            alpha: grid_a * (held * 1.6).min(1.0),
+                        },
+                        Some([held, held, kw / 2.0, kh / 2.0]),
+                    ));
                 }
             }
         }
@@ -955,7 +971,7 @@ impl Control {
             let (fx, fy, fw, fh) = d.from;
             let (tx, ty, tw, th) = detail::full_rect(h as f32);
             let lerp = |a: f32, b: f32| a + (b - a) * m;
-            v.push(GlassRect {
+            v.push((GlassRect {
                 x: lerp(fx, tx).round() as i32,
                 y: lerp(fy, ty).round() as i32,
                 w: lerp(fw, tw).round() as i32,
@@ -963,7 +979,7 @@ impl Control {
                 radius: (TILE_R + (PAGE_R - TILE_R) * m.min(1.0)).round() as u32,
                 material: Material::Panel,
                 alpha: (m * 3.0).clamp(0.0, 1.0),
-            });
+            }, None));
         }
         v
     }
@@ -1036,8 +1052,17 @@ impl Control {
             if prof {
                 marks.push((format!("{part:?}"), std::time::Instant::now()));
             }
-            let hover = self.springs.get(part_id(part) + 1, (self.hover == Some(part) && !in_detail) as u8 as f32);
-            let held = self.springs.get(part_id(part) + 2, (self.pressed == Some(part)) as u8 as f32);
+            let hover = self.springs.get_with(part_id(part) + 1, (self.hover == Some(part) && !in_detail) as u8 as f32, presets::HOVER);
+            let is_held = self.pressed == Some(part);
+            let held = self.springs.get_with(part_id(part) + 2, is_held as u8 as f32, if is_held { presets::PRESS } else { presets::RELEASE });
+            // The light: follows the pointer over the tile, stays where it was as it fades.
+            if let (Some((px_, py_)), true) = (self.pointer, self.hover == Some(part) || is_held) {
+                self.springs.get_with(part_id(part) + 4, px_, presets::POINTER);
+                self.springs.get_with(part_id(part) + 5, py_, presets::POINTER);
+            } else if !self.springs.has(part_id(part) + 4) {
+                self.springs.snap(part_id(part) + 4, x + w / 2.0);
+                self.springs.snap(part_id(part) + 5, y + ph / 2.0);
+            }
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut hs = std::collections::hash_map::DefaultHasher::new();
@@ -1519,7 +1544,16 @@ impl Widget for Control {
     /// scale to 0.97); a held slider knob turns to glass; an open page is one panel growing out
     /// of its tile while the grid's glass fades under it.
     fn glass(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect> {
-        self.glass_rects(shell, w, h).into_iter().map(|r| self.anim.rect(r)).filter(|r| r.alpha > 0.0).collect()
+        self.glass_live(shell, w, h).into_iter().map(|r| r.0).collect()
+    }
+
+    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
+        let (k, _, _) = self.anim.now();
+        self.glass_rects(shell, w, h)
+            .into_iter()
+            .map(|(r, l)| (self.anim.rect(r), l.map(|[a, b, x, y]| [a, b, x * k, y * k])))
+            .filter(|r| r.0.alpha > 0.0)
+            .collect()
     }
 
     fn damage(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
@@ -1561,7 +1595,9 @@ impl Widget for Control {
         let hp = pos.and_then(|(x, y)| self.hit(x as f32, y as f32)).map(|h| h.0);
         let changed = hp != self.hover;
         self.hover = hp;
-        changed
+        self.pointer = pos.map(|(x, y)| (x as f32, y as f32));
+        // The glass under the pointer follows it with its light.
+        changed || hp.is_some() || self.pressed.is_some()
     }
 
     fn press(&mut self, x: f64, y: f64, _shell: &ShellModel) -> bool {
@@ -1899,6 +1935,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bold,
         st,
         hover: None,
+        pointer: None,
         pressed: None,
         drag: None,
         worker,
