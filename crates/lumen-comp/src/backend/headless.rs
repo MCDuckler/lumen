@@ -303,7 +303,7 @@ fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
 fn test_drag(state: &mut Lumen, a: (f64, f64), b: (f64, f64), time: u32) {
     use smithay::{backend::input::ButtonState, input::pointer::{ButtonEvent, MotionEvent}, utils::SERIAL_COUNTER};
     let pointer = state.seat.get_pointer().unwrap();
-    let mut motion = |state: &mut Lumen, at: (f64, f64)| {
+    let motion = |state: &mut Lumen, at: (f64, f64)| {
         let under = state.surface_under(at.into());
         pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);

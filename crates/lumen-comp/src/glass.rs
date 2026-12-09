@@ -107,6 +107,7 @@ uniform vec4 u_optics;       // bezel cap (logical px), thickness (logical px), 
 uniform vec4 u_tint;         // tintMix, dark (0..1, < 0 = from the backdrop), saturation, grain
 uniform vec4 u_light;        // rim, rimTint, flatInner, shadowAmt
 uniform vec4 u_border;       // CornerBorder: rgb (wallpaper colour, already lifted), amount (0 = none)
+uniform vec4 u_interact;     // hover 0..1, press 0..1, light point (output px from the rect's corner)
 
 // MacShell's lift of a colour for the border (as set_wallpaper_colour does on the CPU): same
 // hue, saturation held in 0.28..0.75 unless grey (< 0.06), lightness l / 2 + 0.5 in 0.66..0.86.
@@ -166,6 +167,12 @@ void main() {
     vec2 m = max(d2, 0.0);
     vec2 g = (length(m) > 1e-4) ? normalize(m) * sg : ((d2.x > d2.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y));
 
+    // Pointer interaction (lumen_glass_v1 v7): where the light comes from, how much.
+    float hov = u_interact.x;
+    float prs = u_interact.y;
+    float act = max(hov, prs);
+    vec2 lp = (u_rect.xy + u_interact.zw) / S;
+
     // Convex squircle bezel -> surface normal.
     float bezel = min(u_rect.w / S * 0.36, u_optics.x);
     float bz = max(bezel, 1.0) * 1.45;
@@ -177,11 +184,12 @@ void main() {
 
     // Refraction: n = 1.5, the ray enters straight down.
     vec3 rd = refract(vec3(0.0, 0.0, -1.0), n, 1.0 / 1.5);
-    vec2 disp = rd.xy / max(-rd.z, 0.2) * u_optics.y * 1.35;
+    // Pressed, the lens bulges: thicker, a touch of magnification and colour fringing.
+    vec2 disp = rd.xy / max(-rd.z, 0.2) * u_optics.y * (1.0 + 0.35 * prs) * 1.35;
 
     // The slab is a gentle vertical lens.
-    vec2 ps = vec2(p.x, q.y * (1.0 - u_optics.w * 1.5) + centre.y);
-    float k = u_optics.z * 0.6;
+    vec2 ps = vec2(p.x, q.y * (1.0 - (u_optics.w + 0.04 * prs) * 1.5) + centre.y);
+    float k = (u_optics.z + 0.01 * prs) * 0.6;
     vec3 col;
     col.r = backdrop((ps + disp * (1.0 + k)) * S).r;
     col.g = backdrop((ps + disp) * S).g;
@@ -210,8 +218,13 @@ void main() {
 
     vec3 rimCol = mix(vec3(0.96, 0.98, 1.0), clamp(col * 1.5 + 0.12, 0.0, 1.0), u_light.y);
 
-    // Specular rim, light from the top left.
+    // Specular rim, light from the top left; with the pointer on the glass the bright arc
+    // turns toward the pointer and follows it round the edge.
     vec2 L = normalize(vec2(-0.55, -0.83));
+    vec2 toP = lp - centre;
+    if (act > 0.0 && dot(toP, toP) > 1e-3) {
+        L = normalize(mix(L, normalize(toP), 0.6 * act));
+    }
     float facing = dot(g, L);
     float spec = pow(max(facing, 0.0), 1.6) + 0.55 * pow(max(-facing, 0.0), 2.2);
     float hair = exp(-t / 1.1);
@@ -223,6 +236,15 @@ void main() {
     // Meniscus: a soft second highlight inside the rim.
     float mx = (t - bz * 0.5) / (bz * 0.2 + 1.0);
     col += exp(-mx * mx) * 0.07 * (0.35 + spec) * u_light.x * rimCol;
+
+    // Illumination from the pointer: a soft glow round it, wider and brighter while pressed
+    // ("energised" glass), capped so dark glass does not turn into a white blob.
+    if (act > 0.0) {
+        float rr = (0.6 + 0.6 * prs) * 2.0 * min(hs.x, hs.y);
+        vec2 dv = p - lp;
+        float glow = exp(-dot(dv, dv) / (rr * rr)) * (0.05 * hov + 0.16 * prs);
+        col += min(glow, 0.12) * mix(vec3(1.0), rimCol, 0.3);
+    }
 
     float gn = hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy * 1.7 + 17.0) - 1.0;
     col += gn * u_tint.w;
@@ -310,6 +332,7 @@ impl Programs {
             UniformName::new("u_optics", UniformType::_4f),
             UniformName::new("u_tint", UniformType::_4f),
             UniformName::new("u_light", UniformType::_4f),
+            UniformName::new("u_interact", UniformType::_4f),
             UniformName::new("u_border", UniformType::_4f),
         ];
         let clip = [

@@ -4,7 +4,7 @@
     Copyright 2026 the Lumen authors. MIT license.
   </copyright>
 
-  <interface name="lumen_glass_manager_v1" version="6">
+  <interface name="lumen_glass_manager_v1" version="7">
     <description summary="Liquid Glass behind client surfaces">
       Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
       compositor draws the glass from the live scene behind the surface; the client draws only
@@ -26,7 +26,7 @@
     </enum>
   </interface>
 
-  <interface name="lumen_glass_v1" version="6">
+  <interface name="lumen_glass_v1" version="7">
     <description summary="glass regions of one surface">
       Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
       surface-local, in logical pixels.
@@ -80,6 +80,21 @@
       </description>
       <arg name="region" type="object" interface="wl_region"/>
       <arg name="material" type="uint" enum="material"/>
+    </request>
+
+    <request name="set_region_state" since="7">
+      <description summary="how the pointer is interacting with the last added region">
+        For interactive glass (buttons, toggles): how much the pointer hovers it and presses
+        it, and where the light comes from (the pointer, or the point a press started at), in
+        surface-local logical px relative to the region's top-left corner. The compositor
+        brightens the glass from that point, turns the rim's highlight toward it and lets the
+        lens bulge while pressed. The client animates hover and press (springs) and sends each
+        frame's values; a region without this request is idle. Double-buffered like add_region.
+      </description>
+      <arg name="hover" type="uint" summary="0..1000"/>
+      <arg name="press" type="uint" summary="0..1000"/>
+      <arg name="light_x" type="fixed"/>
+      <arg name="light_y" type="fixed"/>
     </request>
 
     <event name="backdrop" since="2">
