@@ -197,6 +197,15 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
+                // `--shot SECS:drag:X1,Y1,X2,Y2` drags with the left button from one point to the
+                // other.
+                if let Some(v) = p.strip_prefix("drag:") {
+                    let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if n.len() == 4 {
+                        test_drag(state, (n[0], n[1]), (n[2], n[3]), (t * 1000.0) as u32);
+                    }
+                    continue;
+                }
                 // `--shot SECS:click:X,Y` moves the pointer there and clicks (left button);
                 // `rclick:X,Y` with the right one.
                 if let Some((v, button)) = p.strip_prefix("click:").map(|v| (v, 0x110)).or_else(|| p.strip_prefix("rclick:").map(|v| (v, 0x111))) {
@@ -288,6 +297,27 @@ fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
         pointer.button(state, &ButtonEvent { button, state: st, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
     }
+}
+
+/// Test input: a left-button drag from `a` to `b` (logical px), in twelve steps.
+fn test_drag(state: &mut Lumen, a: (f64, f64), b: (f64, f64), time: u32) {
+    use smithay::{backend::input::ButtonState, input::pointer::{ButtonEvent, MotionEvent}, utils::SERIAL_COUNTER};
+    let pointer = state.seat.get_pointer().unwrap();
+    let mut motion = |state: &mut Lumen, at: (f64, f64)| {
+        let under = state.surface_under(at.into());
+        pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(state);
+    };
+    motion(state, a);
+    motion(state, a);
+    pointer.button(state, &ButtonEvent { button: 0x110, state: ButtonState::Pressed, serial: SERIAL_COUNTER.next_serial(), time });
+    pointer.frame(state);
+    for i in 1..=12 {
+        let f = i as f64 / 12.0;
+        motion(state, (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
+    }
+    pointer.button(state, &ButtonEvent { button: 0x110, state: ButtonState::Released, serial: SERIAL_COUNTER.next_serial(), time });
+    pointer.frame(state);
 }
 
 /// Test input: "ctrl+shift+n", "f2", "enter" … pressed and released on the focused client.
