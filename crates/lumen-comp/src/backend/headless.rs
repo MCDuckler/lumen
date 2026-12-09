@@ -197,11 +197,12 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
-                // `--shot SECS:click:X,Y` moves the pointer there and clicks (left button).
-                if let Some(v) = p.strip_prefix("click:") {
+                // `--shot SECS:click:X,Y` moves the pointer there and clicks (left button);
+                // `rclick:X,Y` with the right one.
+                if let Some((v, button)) = p.strip_prefix("click:").map(|v| (v, 0x110)).or_else(|| p.strip_prefix("rclick:").map(|v| (v, 0x111))) {
                     let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
                     if n.len() == 2 {
-                        test_click(state, (n[0], n[1]), (t * 1000.0) as u32);
+                        test_click(state, (n[0], n[1]), button, (t * 1000.0) as u32);
                     }
                     continue;
                 }
@@ -272,15 +273,19 @@ fn save(renderer: &mut GlesRenderer, target: &mut GlesRenderbuffer, w: i32, h: i
     Ok(())
 }
 
-/// Test input: a left click at `at` (logical px).
-fn test_click(state: &mut Lumen, at: (f64, f64), time: u32) {
+/// Test input: a click at `at` (logical px), `button` an evdev code (0x110 left, 0x111 right).
+fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
     use smithay::{backend::input::ButtonState, input::pointer::{ButtonEvent, MotionEvent}, utils::SERIAL_COUNTER};
     let pointer = state.seat.get_pointer().unwrap();
-    let under = state.surface_under(at.into());
-    pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
-    pointer.frame(state);
+    // Twice: a finished popup grab ends on the first motion and drops it (a real pointer sends
+    // many).
+    for _ in 0..2 {
+        let under = state.surface_under(at.into());
+        pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(state);
+    }
     for st in [ButtonState::Pressed, ButtonState::Released] {
-        pointer.button(state, &ButtonEvent { button: 0x110, state: st, serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.button(state, &ButtonEvent { button, state: st, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
     }
 }

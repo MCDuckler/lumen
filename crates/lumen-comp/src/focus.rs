@@ -30,6 +30,24 @@ impl From<WlSurface> for KbFocus {
     }
 }
 
+/// Popup grabs (smithay's PopupManager) hand popups around as focus targets.
+impl From<smithay::desktop::PopupKind> for KbFocus {
+    fn from(p: smithay::desktop::PopupKind) -> Self {
+        KbFocus::Wl(WlSurface::from(p))
+    }
+}
+
+/// The popup pointer grab turns keyboard targets into pointer targets. Its targets are popups
+/// and the xdg toplevel the grab started on (see `XdgShellHandler::grab`), never X11 windows.
+impl From<KbFocus> for WlSurface {
+    fn from(f: KbFocus) -> Self {
+        match f {
+            KbFocus::Wl(s) => s,
+            KbFocus::X11(x) => x.wl_surface().expect("popup grabs only target Wayland surfaces"),
+        }
+    }
+}
+
 impl IsAlive for KbFocus {
     fn alive(&self) -> bool {
         match self {
