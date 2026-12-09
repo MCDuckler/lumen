@@ -2,7 +2,7 @@
 name = "lumen-motion"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-or-later"
 description = "Lumen's motion model: Apple-style springs (response + damping ratio) shared by the shell and the apps"
 
 [dependencies]
