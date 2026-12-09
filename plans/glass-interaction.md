@@ -193,3 +193,22 @@ cross-fades from the thumbnail).
 - Glass buttons **grow** on press (Tahoe); bare glyph buttons **shrink** (MacShell PlayerBtn).
 - Border = mostly local colour (85 %), wallpaper colour only as a stabiliser.
 - Reduced-motion switch is part of the work, not optional.
+
+## Status (2026-12-09)
+
+Built and headless-verified, committed (live after a relogin):
+- P0.1 lumen-motion; P0.2 v7 `set_region_state`; P0.3 glow / rim toward pointer / press bulge
+  (shimmer band on release not done).
+- P1 border from on-screen colour.
+- P2 lumen-ui `interact` + `glass::region_live` + `controls::segmented` lens.
+- P3.1 search morph; P3.2 menu open morph + sliding highlight, Quick Look grows from its tile
+  (no generic `Morph` type: `interact::animate` + per-site lerps were enough).
+- P3.3 v8 `set_region_group`: pairs melt by smooth-min (MELT 14 px). Used by the segment lens
+  dragged out of its track. CC tile -> panel grouping not done (the panel already starts on the
+  tile, so a merge adds little).
+- P4 CC tiles light/swell, toggle bloom, slider rubber band, PlayerBtn press. Knob lead/trail
+  stretch not done.
+- P5 dock press 0.9 + bounce. Menu-bar hover glass dropped (macOS shows none on hover).
+- P6 headless move/down/up inputs; frame time flat while interacting (median ~2.7 ms);
+  reduced motion verified. Not done: MacShell side-by-side curve comparison, burst helper,
+  reduce-motion switch in Settings (settings.rs belongs to another session).
