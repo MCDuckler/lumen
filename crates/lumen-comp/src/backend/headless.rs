@@ -197,6 +197,31 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
+                // `--shot SECS:click:X,Y` moves the pointer there and clicks (left button).
+                if let Some(v) = p.strip_prefix("click:") {
+                    let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if n.len() == 2 {
+                        test_click(state, (n[0], n[1]), (t * 1000.0) as u32);
+                    }
+                    continue;
+                }
+                // `--shot SECS:key:ctrl+shift+n` presses a key combination; `--shot SECS:type:text`
+                // types text. Straight to the focused client (tests apps, not Lumen's shortcuts).
+                if let Some(v) = p.strip_prefix("key:") {
+                    test_keys(state, v, (t * 1000.0) as u32);
+                    continue;
+                }
+                if let Some(v) = p.strip_prefix("type:") {
+                    for c in v.chars() {
+                        let combo = match c {
+                            ' ' => "space".to_string(),
+                            c if c.is_ascii_uppercase() => format!("shift+{}", c.to_ascii_lowercase()),
+                            c => c.to_string(),
+                        };
+                        test_keys(state, &combo, (t * 1000.0) as u32);
+                    }
+                    continue;
+                }
                 if p == "overview" {
                     state.toggle_overview();
                     continue;
@@ -245,4 +270,72 @@ fn save(renderer: &mut GlesRenderer, target: &mut GlesRenderbuffer, w: i32, h: i
     }
     img.save(path)?;
     Ok(())
+}
+
+/// Test input: a left click at `at` (logical px).
+fn test_click(state: &mut Lumen, at: (f64, f64), time: u32) {
+    use smithay::{backend::input::ButtonState, input::pointer::{ButtonEvent, MotionEvent}, utils::SERIAL_COUNTER};
+    let pointer = state.seat.get_pointer().unwrap();
+    let under = state.surface_under(at.into());
+    pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
+    pointer.frame(state);
+    for st in [ButtonState::Pressed, ButtonState::Released] {
+        pointer.button(state, &ButtonEvent { button: 0x110, state: st, serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(state);
+    }
+}
+
+/// Test input: "ctrl+shift+n", "f2", "enter" … pressed and released on the focused client.
+fn test_keys(state: &mut Lumen, combo: &str, time: u32) {
+    use smithay::{backend::input::KeyState, input::keyboard::FilterResult, utils::SERIAL_COUNTER};
+    let codes: Vec<u32> = combo.split('+').filter_map(evdev_code).collect();
+    let keyboard = state.seat.get_keyboard().unwrap();
+    for (st, list) in [(KeyState::Pressed, codes.clone()), (KeyState::Released, codes.iter().rev().copied().collect())] {
+        for code in list {
+            keyboard.input::<(), _>(state, (code + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+        }
+    }
+}
+
+/// evdev key codes for test key names (US positions).
+fn evdev_code(name: &str) -> Option<u32> {
+    let letters = "qwertyuiop\0\0\0\0asdfghjkl\0\0\0\0\0zxcvbnm";
+    if name.len() == 1 {
+        let c = name.chars().next()?;
+        if let Some(i) = letters.find(c).filter(|_| c.is_ascii_lowercase()) {
+            // q=16 … p=25, a=30 … l=38, z=44 … m=50 (the \0 gaps keep the offsets)
+            return Some(16 + i as u32);
+        }
+        return match c {
+            '1'..='9' => Some(2 + (c as u32 - '1' as u32)),
+            '0' => Some(11),
+            '-' => Some(12),
+            '.' => Some(52),
+            '/' => Some(53),
+            _ => None,
+        };
+    }
+    Some(match name {
+        "esc" | "escape" => 1,
+        "backspace" => 14,
+        "tab" => 15,
+        "enter" => 28,
+        "ctrl" => 29,
+        "shift" => 42,
+        "alt" => 56,
+        "space" => 57,
+        "f1" => 59,
+        "f2" => 60,
+        "f3" => 61,
+        "f5" => 63,
+        "home" => 102,
+        "up" => 103,
+        "left" => 105,
+        "right" => 106,
+        "end" => 107,
+        "down" => 108,
+        "delete" => 111,
+        "super" => 125,
+        _ => return None,
+    })
 }
