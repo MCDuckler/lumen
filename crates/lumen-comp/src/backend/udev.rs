@@ -243,7 +243,11 @@ impl Udev {
         }
         let feedback = super::take_feedback(state, &head.output);
         match head.surface.queue_buffer(None, None, Some(feedback)) {
-            Ok(()) => head.pending = true,
+            Ok(()) => {
+                head.pending = true;
+                super::send_frames(state, &head.output);
+                let _ = state.display_handle.flush_clients();
+            }
             // Switching to another VT revokes DRM access a moment before the pause event
             // arrives: that refusal is expected, not a fault.
             Err(e) if e.to_string().contains("Permission denied") => {

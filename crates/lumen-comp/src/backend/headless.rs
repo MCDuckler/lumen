@@ -78,6 +78,12 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
     let mut second: Option<(Output, GlesRenderbuffer, smithay::reexports::wayland_server::backend::GlobalId, Pipeline)> = None;
     let mut out2_state = 0u8;
     let mut arranged: Option<Vec<crate::displays::Display>> = None;
+    // LUMEN_HEADLESS_VBLANK: frame timing as on a real display (udev): draw when something
+    // changed and no flip is pending, the flip completes at the next vblank tick, frame
+    // callbacks go out at submit and at the vblank. The loop then polls every 0.5 ms.
+    let vblank_mode = std::env::var_os("LUMEN_HEADLESS_VBLANK").is_some();
+    let mut pending = false;
+    let mut next_vblank = std::time::Instant::now() + frame;
 
     event_loop
         .handle()
@@ -85,6 +91,18 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
             let state = &mut data.state;
             let t = state.start_time.elapsed().as_secs_f64();
             let t0 = std::time::Instant::now();
+            if vblank_mode && t0 >= next_vblank {
+                while next_vblank <= t0 {
+                    next_vblank += frame;
+                }
+                if pending {
+                    pending = false;
+                    super::present_now(state, &output);
+                    super::post_frame(state, &output);
+                }
+            }
+            let want_render = !vblank_mode || (!pending && (state.needs_redraw || state.animating.get() || state.cursor_moved));
+            if want_render {
             {
                 let mut fb = renderer.bind(&mut target).unwrap();
                 // Tests: LUMEN_TEST_CURSOR_CACHE draws the pointer and, after 2 s, only cheap
@@ -111,6 +129,16 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     v.sort_by(|a, b| a.total_cmp(b));
                     tracing::info!("frame ms: median {:.2}, p95 {:.2}, max {:.2}", v[60], v[114], v[119]);
                 }
+            }
+            if vblank_mode {
+                pending = true;
+                state.needs_redraw = false;
+                state.cursor_moved = false;
+                // LUMEN_TEST_VBLANK_ONLY: callbacks only at the vblank (Lumen before), to compare.
+                if std::env::var_os("LUMEN_TEST_VBLANK_ONLY").is_none() {
+                    super::send_frames(state, &output);
+                }
+            }
             }
             if let Some((add, shot, remove, path)) = &out2 {
                 if out2_state == 0 && t >= *add {
@@ -272,10 +300,15 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     Err(e) => tracing::error!("shot {}: {e}", path.display()),
                 }
             }
-            super::present_now(state, &output);
+            if !vblank_mode {
+                super::present_now(state, &output);
                 super::post_frame(state, &output);
+            }
             if exit_after.is_some_and(|e| t >= e) || (exit_after.is_none() && shots.is_empty()) {
                 state.loop_signal.stop();
+            }
+            if vblank_mode {
+                return TimeoutAction::ToInstant(std::time::Instant::now() + Duration::from_micros(500));
             }
             // Fixed deadlines (like vblanks), not `frame` after this frame's render.
             let mut next = deadline + frame;

@@ -73,8 +73,13 @@ pub fn present_now(state: &Lumen, output: &Output) {
     fb.presented(now, refresh, 0, Kind::empty());
 }
 
-/// After a frame: frame callbacks to everything on `output`, then housekeeping.
-pub fn post_frame(state: &mut Lumen, output: &Output) {
+/// Frame callbacks to everything on `output`: "draw your next frame now".
+///
+/// Sent as soon as a frame is queued for scan-out as well as at its vblank: a client told at
+/// the vblank (when we also draw again) commits a few ms later, after the next vblank on a
+/// 240 Hz panel (4.2 ms), so each of its frames waited a whole extra refresh and it ran at half
+/// the rate. Told at submit time, it has until the flip completes plus one refresh.
+pub fn send_frames(state: &Lumen, output: &Output) {
     let now = state.start_time.elapsed();
     state.space.elements().for_each(|window| {
         window.send_frame(output, now, Some(Duration::ZERO), |_, _| Some(output.clone()))
@@ -85,6 +90,11 @@ pub fn post_frame(state: &mut Lumen, output: &Output) {
     if let Some(lock) = state.lock.surface_for(output) {
         smithay::desktop::utils::send_frames_surface_tree(lock.wl_surface(), output, now, Some(Duration::ZERO), |_, _| Some(output.clone()));
     }
+}
+
+/// After a frame: frame callbacks to everything on `output`, then housekeeping.
+pub fn post_frame(state: &mut Lumen, output: &Output) {
+    send_frames(state, output);
     if state.overview.as_ref().is_some_and(|o| o.done_closing()) {
         state.overview = None;
         // Hand the pointer back to whatever is under it.
