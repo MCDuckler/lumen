@@ -81,6 +81,17 @@ pub struct Spec {
     pub keyboard: bool,
 }
 
+/// How the pointer plays on a glass region (see [`Widget::glass_live`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Live {
+    /// Hover, press (0..1) and the light point in px from the region's corner (v7).
+    pub interact: Option<[f32; 4]>,
+    /// Release shimmer progress 0..1, 0 = none (v8).
+    pub shimmer: f32,
+    /// Glass group, 0 = none (v8).
+    pub group: u32,
+}
+
 pub struct GlassRect {
     pub x: i32,
     pub y: i32,
@@ -146,10 +157,10 @@ pub trait Widget: Sized + 'static {
     fn size(&self, shell: &ShellModel) -> (u32, u32);
     fn draw(&mut self, canvas: &mut Canvas, shell: &ShellModel, w: u32, h: u32);
     fn glass(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<GlassRect>;
-    /// The glass with how the pointer interacts with each region (lumen_glass_v1 v7: hover,
-    /// press 0..1, light point in px from the region's corner); by default none does.
-    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
-        self.glass(shell, w, h).into_iter().map(|r| (r, None)).collect()
+    /// The glass with how the pointer interacts with each region (lumen_glass_v1 v7/v8); by
+    /// default none does.
+    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Live)> {
+        self.glass(shell, w, h).into_iter().map(|r| (r, Live::default())).collect()
     }
     /// Dock icons: (window id, x, y, w, h) in surface coordinates, for the minimise animation.
     fn icon_rects(&self, _shell: &ShellModel) -> Vec<(u32, i32, i32, i32, i32)> {
@@ -558,9 +569,17 @@ impl<W: Widget> App<W> {
                 if r.alpha < 1.0 && glass.version() >= 3 {
                     glass.set_region_alpha((r.alpha.clamp(0.0, 1.0) * 1000.0).round() as u32);
                 }
-                if let (Some([hv, pr, lx, ly]), true) = (live, glass.version() >= 7) {
-                    if hv > 0.001 || pr > 0.001 {
+                if let (Some([hv, pr, lx, ly]), true) = (live.interact, glass.version() >= 7) {
+                    if hv > 0.001 || pr > 0.001 || live.shimmer > 0.0 {
                         glass.set_region_state((hv.clamp(0.0, 1.0) * 1000.0) as u32, (pr.clamp(0.0, 1.0) * 1000.0) as u32, lx as f64, ly as f64);
+                    }
+                }
+                if glass.version() >= 8 {
+                    if live.group != 0 {
+                        glass.set_region_group(live.group);
+                    }
+                    if live.shimmer > 0.0 && live.shimmer < 1.0 {
+                        glass.set_region_shimmer((live.shimmer * 1000.0) as u32);
                     }
                 }
             }

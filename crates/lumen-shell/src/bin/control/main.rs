@@ -8,7 +8,7 @@
 use lumen_protocols::client::lumen_glass_v1::Material;
 use lumen_shell::liquid::presets;
 use lumen_shell::{
-    layer::{self, Ctl, GlassRect, ShellModel, Spec, Widget},
+    layer::{self, Ctl, GlassRect, Live, ShellModel, Spec, Widget},
     liquid::Springs,
     ui::{Canvas, Font},
 };
@@ -49,6 +49,10 @@ pub(crate) fn sh(cmd: &str) -> String {
 /// Tests set LUMEN_CC_DRY: nothing on the system changes, commands are only printed.
 /// Commands are only printed: LUMEN_CC_DRY, and always with fake data (LUMEN_CC_FAKE), so a
 /// test clicking toggles never reaches the real radios or settings.
+fn lumen_motion_reduced() -> bool {
+    lumen_shell::liquid::reduced_motion()
+}
+
 fn toggle_loop() -> bool {
     std::env::var_os("LUMEN_CC_TOGGLE_LOOP").is_some()
         && std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() % 2 == 1
@@ -615,6 +619,8 @@ struct Control {
     hover: Option<Part>,
     /// Where the pointer is (surface px), for the glass light.
     pointer: Option<(f32, f32)>,
+    /// The part whose press was let go last, and when (its rim shimmer runs from then).
+    released: Option<(Part, std::time::Instant)>,
     /// How far a slider drag runs past the track's end (px, signed), for the rubber band.
     over: f32,
     /// The part the left button went down on.
@@ -936,7 +942,18 @@ fn tile_module(p: Part) -> Option<Module> {
 }
 
 impl Control {
-    fn glass_rects(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
+    /// Part `p`'s release shimmer progress (0.55 s, easing out), 0 when none runs.
+    fn shimmer_of(&self, p: Part) -> f32 {
+        match self.released {
+            Some((rp, at)) if rp == p && !lumen_motion_reduced() => {
+                let u = at.elapsed().as_secs_f32() / 0.55;
+                if u < 1.0 { 1.0 - (1.0 - u) * (1.0 - u) } else { 0.0 }
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn glass_rects(&self, _shell: &ShellModel, _w: u32, h: u32) -> Vec<(GlassRect, Live)> {
         let m = if self.detail.is_some() { self.springs.peek(S_MORPH).clamp(0.0, 1.2) } else { 0.0 };
         let grid_a = (1.0 - m * 1.4).clamp(0.0, 1.0);
         let mut v = Vec::new();
@@ -952,7 +969,8 @@ impl Control {
                 let k = if sliders || part == Part::Media { 0.0 } else { -0.035 * held_raw.max(-0.5) };
                 let light = (self.springs.peek(part_id(part) + 4), self.springs.peek(part_id(part) + 5));
                 let hv = self.springs.peek(part_id(part) + 1).clamp(0.0, 1.0);
-                let live = |rx: i32, ry: i32| Some([hv, held, light.0 - rx as f32, light.1 - ry as f32]);
+                let shimmer = self.shimmer_of(part);
+                let live = |rx: i32, ry: i32| Live { interact: Some([hv, held, light.0 - rx as f32, light.1 - ry as f32]), shimmer, group: 0 };
                 let (dx, dy) = (w * k / 2.0, ph * k / 2.0);
                 let (r, mat) = match part {
                     Part::Brightness | Part::Sound => (SLIDER_R, Material::Clear),
@@ -972,7 +990,12 @@ impl Control {
                         material: mat,
                         alpha: grid_a,
                     },
-                    if sliders { live(rx, ry).map(|[h, _, lx, ly]| [h * 0.6, 0.0, lx, ly]) } else { live(rx, ry) },
+                    if sliders {
+                        let l = live(rx, ry);
+                        Live { interact: l.interact.map(|[h, _, lx, ly]| [h * 0.6, 0.0, lx, ly]), shimmer: 0.0, group: 0 }
+                    } else {
+                        live(rx, ry)
+                    },
                 ));
                 if sliders && held > 0.02 {
                     let v_now = self.slider_value(part);
@@ -992,7 +1015,7 @@ impl Control {
                             material: Material::Button,
                             alpha: grid_a * (held * 1.6).min(1.0),
                         },
-                        Some([held, held, kw / 2.0, kh / 2.0]),
+                        Live { interact: Some([held, held, kw / 2.0, kh / 2.0]), ..Live::default() },
                     ));
                 }
             }
@@ -1009,7 +1032,7 @@ impl Control {
                 radius: (TILE_R + (PAGE_R - TILE_R) * m.min(1.0)).round() as u32,
                 material: Material::Panel,
                 alpha: (m * 3.0).clamp(0.0, 1.0),
-            }, None));
+            }, Live::default()));
         }
         v
     }
@@ -1622,11 +1645,11 @@ impl Widget for Control {
         self.glass_live(shell, w, h).into_iter().map(|r| r.0).collect()
     }
 
-    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Option<[f32; 4]>)> {
+    fn glass_live(&self, shell: &ShellModel, w: u32, h: u32) -> Vec<(GlassRect, Live)> {
         let (k, _, _) = self.anim.now();
         self.glass_rects(shell, w, h)
             .into_iter()
-            .map(|(r, l)| (self.anim.rect(r), l.map(|[a, b, x, y]| [a, b, x * k, y * k])))
+            .map(|(r, l)| (self.anim.rect(r), Live { interact: l.interact.map(|[a, b, x, y]| [a, b, x * k, y * k]), ..l }))
             .filter(|r| r.0.alpha > 0.0)
             .collect()
     }
@@ -1751,7 +1774,7 @@ impl Widget for Control {
 
 
     fn animating(&self) -> bool {
-        self.anim.running() || std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || std::env::var_os("LUMEN_CC_TOGGLE_LOOP").is_some() || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
+        self.anim.running() || std::env::var_os("LUMEN_CC_MORPH_LOOP").is_some() || std::env::var_os("LUMEN_CC_TOGGLE_LOOP").is_some() || self.released.is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 0.6) || self.springs.moving() || self.pressed.is_some() || std::time::Instant::now() < self.expect_until || self.detail.as_ref().is_some_and(|d| d.drag.is_some() || d.busy.is_some())
     }
 
     fn click(&mut self, x: f64, y: f64, _shell: &ShellModel, ctl: &Ctl) {
@@ -1810,6 +1833,9 @@ impl Widget for Control {
             return;
         }
         let pressed = self.pressed.take();
+        if let Some(p) = pressed {
+            self.released = Some((p, std::time::Instant::now()));
+        }
         // A slider drag ends where the pointer is, even outside the slider.
         if let (Some(part @ (Part::Brightness | Part::Sound)), Some(_)) = (pressed, self.drag.take()) {
             if let Some(&(_, px, _, pw, _)) = layout().iter().find(|l| l.0 == part) {
@@ -2014,6 +2040,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st,
         hover: None,
         pointer: None,
+        released: None,
         over: 0.0,
         pressed: None,
         drag: None,

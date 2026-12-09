@@ -11,7 +11,7 @@ use crate::ui::{Canvas, Color};
 
 pub const ACCENT: Color = [0.04, 0.52, 1.0, 1.0];
 
-pub use lumen_motion::{presets, Params, Spring};
+pub use lumen_motion::{presets, reduced_motion, Params, Spring};
 
 /// Springs by id, advanced once per frame by [`Springs::frame`]: lumen-motion's, keyed by
 /// `u64`, moving as the shell always did (stiffness 380, damping 26 = `presets::SHELL`) unless a

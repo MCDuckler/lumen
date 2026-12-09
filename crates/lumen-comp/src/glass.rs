@@ -108,6 +108,7 @@ uniform vec4 u_tint;         // tintMix, dark (0..1, < 0 = from the backdrop), s
 uniform vec4 u_light;        // rim, rimTint, flatInner, shadowAmt
 uniform vec4 u_border;       // CornerBorder: rgb (wallpaper colour, already lifted), amount (0 = none)
 uniform vec4 u_interact;     // hover 0..1, press 0..1, light point (output px from the rect's corner)
+uniform vec4 u_fx;           // x: release shimmer progress (0 = none)
 uniform vec4 u_shape_a;      // merged glass (v8 groups): two rects (output px), u_rect their bounds
 uniform vec4 u_shape_b;
 uniform vec4 u_shape_r;      // radius a, radius b, melt reach k (output px), 1 = merged
@@ -260,6 +261,20 @@ void main() {
     edgeHi *= u_light.x * mix(0.85, 1.0, dark);
     col += edgeHi * rimCol;
 
+    // Release shimmer: a thin band leaves the light point and runs round the rim both ways,
+    // fading out where the two halves meet on the far side.
+    float sh = u_fx.x;
+    if (sh > 0.0) {
+        // Positions round the shape as angles of the size-normalised offset, so the band also
+        // travels along a pill's straight top and bottom.
+        vec2 tp = toP / hs;
+        vec2 d0 = dot(tp, tp) > 1e-4 ? normalize(tp) : L;
+        float ang = acos(clamp(dot(normalize(q / hs + vec2(1e-5)), d0), -1.0, 1.0));
+        float bd = (ang - sh * 3.14159) / 0.26;
+        float band = exp(-bd * bd) * pow(1.0 - sh, 1.1) * exp(-t / 1.6);
+        col += band * 0.75 * mix(vec3(1.0), rimCol, 0.35);
+    }
+
     // Meniscus: a soft second highlight inside the rim.
     float mx = (t - bz * 0.5) / (bz * 0.2 + 1.0);
     col += exp(-mx * mx) * 0.07 * (0.35 + spec) * u_light.x * rimCol;
@@ -360,6 +375,7 @@ impl Programs {
             UniformName::new("u_tint", UniformType::_4f),
             UniformName::new("u_light", UniformType::_4f),
             UniformName::new("u_interact", UniformType::_4f),
+            UniformName::new("u_fx", UniformType::_4f),
             UniformName::new("u_shape_a", UniformType::_4f),
             UniformName::new("u_shape_b", UniformType::_4f),
             UniformName::new("u_shape_r", UniformType::_4f),

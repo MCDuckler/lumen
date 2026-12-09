@@ -108,6 +108,16 @@
       <arg name="group" type="uint"/>
     </request>
 
+    <request name="set_region_shimmer" since="8">
+      <description summary="a highlight running along the last added region's rim">
+        After a press is let go, a thin bright band leaves the light point (set_region_state)
+        and runs round the rim both ways, fading as it goes. The client animates the band's
+        progress, 0 = at the light point, 1000 = met on the far side and gone, and sends it each
+        frame while it runs. Double-buffered like add_region.
+      </description>
+      <arg name="progress" type="uint" summary="0..1000"/>
+    </request>
+
     <event name="backdrop" since="2">
       <description summary="how bright the scene behind the glass is">
         Average brightness of what the glass shows (the blurred scene behind it), 0 = black,

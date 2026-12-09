@@ -64,6 +64,8 @@ pub struct GlassRegion {
     /// Two merged shapes (rect, radius; output px): `rect` is then their bounds and the glass
     /// takes the smooth union of the two as its shape.
     pub shapes: Option<[(Rectangle<f64, Physical>, f64); 2]>,
+    /// Release shimmer: how far the band has run round the rim (0 = none).
+    pub shimmer: f32,
 }
 
 /// No pointer on it.
@@ -384,7 +386,7 @@ impl Pipeline {
                     let (w, h) = sw.size();
                     let (w, h) = (w as f64 * scale, h as f64 * scale);
                     let rect = Rectangle::<f64, Physical>::new(((size.w as f64 - w) / 2.0, (size.h as f64 - h) / 2.0).into(), (w, h).into());
-                    regions.push(GlassRegion { rect, radius: crate::switcher::RADIUS as f64 * scale, material: Material::SLAB, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
+                    regions.push(GlassRegion { rect, radius: crate::switcher::RADIUS as f64 * scale, material: Material::SLAB, alpha: 1.0, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
                     switcher = Some((rect, tex.clone()));
                 }
             }
@@ -402,7 +404,7 @@ impl Pipeline {
             let (w, h) = (r.size.w * k, r.size.h * k);
             let loc = Point::<f64, smithay::utils::Logical>::from((r.loc.x + (r.size.w - w) / 2.0 - geo.loc.x as f64, r.loc.y + (r.size.h - h) / 2.0 - geo.loc.y as f64));
             let phys = Rectangle::<f64, smithay::utils::Logical>::new(loc, (w, h).into()).to_physical(scale);
-            regions.push(GlassRegion { rect: phys, radius: 14.0 * scale, material: Material::CLEAR, alpha: (0.85 * e) as f32, interact: IDLE, group: 0, shapes: None });
+            regions.push(GlassRegion { rect: phys, radius: 14.0 * scale, material: Material::CLEAR, alpha: (0.85 * e) as f32, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
         }
         // The volume / brightness HUD, top right under the menu bar.
         let mut osd: Option<(Rectangle<f64, Physical>, GlesTexture, f32)> = None;
@@ -421,7 +423,7 @@ impl Pipeline {
                     // Slides up a little as it fades.
                     let y = (crate::osd::TOP as f64 - 6.0 * (1.0 - alpha as f64)) * scale;
                     let rect = Rectangle::<f64, Physical>::new((x, y).into(), (w, h).into());
-                    regions.push(GlassRegion { rect, radius: h / 2.0, material: Material::SLAB, alpha, interact: IDLE, group: 0, shapes: None });
+                    regions.push(GlassRegion { rect, radius: h / 2.0, material: Material::SLAB, alpha, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
                     osd = Some((rect, tex.clone(), alpha));
                 }
             }
@@ -971,6 +973,7 @@ fn draw_glass_clipped(
             Uniform::new("u_light", [m.rim, m.rim_tint, m.flat_inner, m.shadow]),
             Uniform::new("u_border", { let c = crate::glass::border_colour(); [c[0], c[1], c[2], m.border] }),
             Uniform::new("u_interact", region.interact),
+            Uniform::new("u_fx", [region.shimmer, 0.0, 0.0, 0.0]),
             Uniform::new("u_shape_a", shape_uniform(region, 0)),
             Uniform::new("u_shape_b", shape_uniform(region, 1)),
             Uniform::new("u_shape_r", match region.shapes {
@@ -1273,7 +1276,7 @@ fn surface_blur_rects(
             for g in crate::handlers::lumen_shell::regions_in(states) {
                 let rect = place(Rectangle::new((g.x, g.y).into(), (g.w, g.h).into()));
                 let f = (scale * k) as f32;
-                out.push(GlassRegion { rect, radius: g.radius as f64 * scale * k, material: g.material, alpha: g.alpha, interact: [g.interact[0], g.interact[1], g.interact[2] * f, g.interact[3] * f], group: g.group, shapes: None });
+                out.push(GlassRegion { rect, radius: g.radius as f64 * scale * k, material: g.material, alpha: g.alpha, interact: [g.interact[0], g.interact[1], g.interact[2] * f, g.interact[3] * f], group: g.group, shapes: None, shimmer: g.shimmer });
             }
             melt_groups(&mut out, start, scale * k);
             let rects = crate::handlers::background_effect::blur_rects(states);
@@ -1288,7 +1291,7 @@ fn surface_blur_rects(
             // KDE blur's "whole surface": the surface's own size, with our window corners.
             if rects.iter().any(|r| r.size.w >= crate::handlers::background_effect::WHOLE) {
                 let rect = place(Rectangle::from_size(surface_size));
-                out.push(GlassRegion { rect, radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
+                out.push(GlassRegion { rect, radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
                 return;
             }
             // GTK sends the union of every widget on glass (a rounded shape as a stack of rows).
@@ -1297,7 +1300,7 @@ fn surface_blur_rects(
             for (bbox, radius) in crate::handlers::background_effect::pieces(&rects) {
                 let whole = bbox.size.w * 10 >= surface_size.w * 9 && bbox.size.h * 10 >= surface_size.h * 9;
                 let material = if whole { Material::WINDOW } else { Material::SIDEBAR };
-                out.push(GlassRegion { rect: place(bbox), radius: radius as f64 * scale * k, material, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
+                out.push(GlassRegion { rect: place(bbox), radius: radius as f64 * scale * k, material, alpha: 1.0, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
             }
         },
         |_, _, _| true,
@@ -1586,7 +1589,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let mut blur = window_blur_rects(&window, render_loc, centre, k, scale);
         // Apps listed in glass-apps.conf that ask for nothing get window glass behind them.
         if blur.is_empty() && crate::manage::app_id_of(&window).is_some_and(|a| crate::app_glass::wants(&a)) {
-            blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None });
+            blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0, interact: IDLE, group: 0, shapes: None, shimmer: 0.0 });
         }
         let (over, blur): (Vec<GlassRegion>, Vec<GlassRegion>) = blur.into_iter().partition(|g| g.material.frost == crate::glass::Frost::Sharp);
         out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
@@ -1688,7 +1691,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 }
                 if r.alpha > 0.0 {
                     let f = scale as f32;
-                    out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: r.alpha, interact: [r.interact[0], r.interact[1], r.interact[2] * f, r.interact[3] * f], group: r.group, shapes: None });
+                    out.push(GlassRegion { rect, radius: r.radius as f64 * scale, material: r.material, alpha: r.alpha, interact: [r.interact[0], r.interact[1], r.interact[2] * f, r.interact[3] * f], group: r.group, shapes: None, shimmer: r.shimmer });
                 }
             }
             melt_groups(&mut out, start, scale);
@@ -1703,7 +1706,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 radius: 0.0,
                 material: Material::BAR,
                 alpha: 1.0,
-                interact: IDLE, group: 0, shapes: None,
+                interact: IDLE, group: 0, shapes: None, shimmer: 0.0,
             });
         }
         if !has_dock {
@@ -1720,7 +1723,7 @@ pub fn glass_regions(state: &Lumen, output: &Output, scale: f64) -> Vec<GlassReg
                 radius: radius * s,
                 material: Material::SLAB,
                 alpha: 1.0,
-                interact: IDLE, group: 0, shapes: None,
+                interact: IDLE, group: 0, shapes: None, shimmer: 0.0,
             });
         }
     }
