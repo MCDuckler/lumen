@@ -924,7 +924,7 @@ impl Control {
                 let held = held_raw.clamp(0.0, 1.0);
                 let sliders = matches!(part, Part::Brightness | Part::Sound);
                 // Pressed glass swells (Tahoe), overshooting a little as it springs back.
-                let k = if sliders { 0.0 } else { -0.035 * held_raw.max(-0.5) };
+                let k = if sliders || part == Part::Media { 0.0 } else { -0.035 * held_raw.max(-0.5) };
                 let light = (self.springs.peek(part_id(part) + 4), self.springs.peek(part_id(part) + 5));
                 let hv = self.springs.peek(part_id(part) + 1).clamp(0.0, 1.0);
                 let live = |rx: i32, ry: i32| Some([hv, held, light.0 - rx as f32, light.1 - ry as f32]);
@@ -1062,6 +1062,18 @@ impl Control {
             } else if !self.springs.has(part_id(part) + 4) {
                 self.springs.snap(part_id(part) + 4, x + w / 2.0);
                 self.springs.snap(part_id(part) + 5, y + ph / 2.0);
+            }
+            // The transport buttons press on their own (MacShell's PlayerBtn): springs 6..8.
+            if part == Part::Media {
+                let row_x = x + (w - MEDIA_ROW) / 2.0;
+                let down = match (is_held, self.pointer) {
+                    (true, Some((px_, py_))) if py_ >= y + ph - 38.0 && px_ >= row_x && px_ < row_x + MEDIA_ROW => Some((((px_ - row_x) / 34.0) as usize).min(2)),
+                    _ => None,
+                };
+                for i in 0..3u64 {
+                    let on = down == Some(i as usize);
+                    self.springs.get_with(part_id(part) + 6 + i, on as u8 as f32, if on { presets::PRESS } else { presets::RELEASE });
+                }
             }
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -1292,9 +1304,12 @@ impl Control {
         let cy = y + h - 38.0 + 15.0;
         let bx = |i: f32| row_x + i * 34.0 + 16.0;
         let playing = n.is_some_and(|n| n.playing && n.can_pause);
-        lumen_shell::glyphs::draw(c, "prev", bx(0.0), cy, 26.0, wh);
-        lumen_shell::glyphs::draw(c, if playing { "pause" } else { "play" }, bx(1.0), cy, 26.0, wh);
-        lumen_shell::glyphs::draw(c, "next", bx(2.0), cy, 26.0, wh);
+        // Pressed: scale 0.86 and 60 % opacity, springing back past full size (PlayerBtn).
+        for (i, g) in ["prev", if playing { "pause" } else { "play" }, "next"].into_iter().enumerate() {
+            let v = self.springs.peek(part_id(Part::Media) + 6 + i as u64);
+            let col = [wh[0], wh[1], wh[2], wh[3] * (1.0 - 0.4 * v.clamp(0.0, 1.0))];
+            lumen_shell::glyphs::draw(c, g, bx(i as f32), cy, 26.0 * (1.0 - 0.14 * v), col);
+        }
     }
 
     /// MacShell's CCButton, wide (2x1): a 40 px round icon at x 12 (white with a blue glyph when
