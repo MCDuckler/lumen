@@ -423,6 +423,15 @@ impl Lumen {
     }
 }
 
+/// Mission Control close button: radius, and how far its centre sits inside the tile's
+/// top-left corner (logical px).
+pub const CLOSE_BUTTON_R: f64 = 14.0;
+pub const CLOSE_BUTTON_INSET: f64 = 6.0;
+
+pub fn close_button_centre(tile: Rectangle<f64, Logical>) -> Point<f64, Logical> {
+    (tile.loc.x + CLOSE_BUTTON_INSET, tile.loc.y + CLOSE_BUTTON_INSET).into()
+}
+
 /// Mission Control / Activities: every window tiled at once. Animated as GNOME's overview: 250 ms
 /// ease-out-quad each way; turning around half-way starts the new ease from where it is.
 pub struct Overview {
@@ -606,6 +615,57 @@ impl Lumen {
         let out = gnome_layout(&boxes, area, (og.size.h as f64).max(1.0));
         // Back to stacking order for drawing.
         windows.iter().filter_map(|w| out.iter().find(|(x, _)| x == w).cloned()).collect()
+    }
+
+    /// The window whose Mission Control close button is under `pos` (global logical): each tile
+    /// has one on its top-left corner, shown while the pointer is on the tile or the button.
+    pub fn overview_close_hit(&self, pos: Point<f64, Logical>) -> Option<Window> {
+        let output = self.space.outputs().find(|o| self.space.output_geometry(o).is_some_and(|g| g.to_f64().contains(pos)))?;
+        let og = self.space.output_geometry(output)?.loc.to_f64();
+        let p = pos - og;
+        let slots = self.overview_slots(output);
+        // A button sits over its own tile and maybe a neighbour's: the hovered tile's wins.
+        let tile = slots.iter().rev().find(|(_, r)| r.contains(p)).map(|(w, _)| w.clone());
+        let on = |r: &Rectangle<f64, Logical>| {
+            let c = close_button_centre(*r);
+            (p.x - c.x).hypot(p.y - c.y) <= CLOSE_BUTTON_R
+        };
+        if let Some(t) = &tile {
+            return slots.iter().find(|(w, r)| w == t && on(r)).map(|(w, _)| w.clone());
+        }
+        slots.iter().rev().find(|(_, r)| on(r)).map(|(w, _)| w.clone())
+    }
+
+    /// A press in Mission Control (not on the search field): a tile's close button closes its
+    /// window and stays; a tile picks its window; anywhere else just leaves.
+    pub fn overview_click(&mut self, pos: Point<f64, Logical>) {
+        if !self.overview.as_ref().is_some_and(|o| !o.closing) {
+            return;
+        }
+        if let Some(w) = self.overview_close_hit(pos) {
+            self.close_window(&w);
+            self.queue_redraw();
+            return;
+        }
+        if let Some(w) = self.overview_hit(pos) {
+            if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(&w) {
+                // From its tile straight back, without the dock animation.
+                if self.unminimize(&s) {
+                    win_state(&w, |st| st.genie = None);
+                }
+            }
+            self.focus_window(&w);
+        }
+        self.toggle_activities();
+    }
+
+    /// Closes a window as its close button would (Mission Control).
+    pub fn close_window(&mut self, w: &Window) {
+        if let Some(t) = w.toplevel() {
+            t.send_close();
+        } else if let Some(x) = w.x11_surface() {
+            let _ = x.close();
+        }
     }
 
     /// The window whose Mission Control tile is under `pos` (global logical).

@@ -354,6 +354,7 @@ pub struct Programs {
     pub screen_corner: GlesPixelProgram,
     pub window_clip: GlesTexProgram,
     pub window_shadow: GlesPixelProgram,
+    pub close_button: GlesPixelProgram,
     pub down: GlesTexProgram,
     pub up: GlesTexProgram,
     pub glass: GlesTexProgram,
@@ -397,6 +398,7 @@ impl Programs {
             screen_corner: renderer.compile_custom_pixel_shader(SCREEN_CORNER, &corner)?,
             window_clip: renderer.compile_custom_texture_shader(WINDOW_CLIP, &clip)?,
             window_shadow: renderer.compile_custom_pixel_shader(WINDOW_SHADOW, &shadow)?,
+            close_button: renderer.compile_custom_pixel_shader(CLOSE_BUTTON, &[UniformName::new("u_hot", UniformType::_1f)])?,
             down: renderer.compile_custom_texture_shader(KAWASE_DOWN, &kawase)?,
             up: renderer.compile_custom_texture_shader(KAWASE_UP, &kawase)?,
             glass: renderer.compile_custom_texture_shader(GLASS, &glass)?,
@@ -474,6 +476,44 @@ void main() {
     float a2 = 1.0 - smoothstep(-u_layers.w * 0.3, u_layers.w, box(px - centre - vec2(0.0, u_offset), half_size, u_radius));
     float a = a1 * a1 * u_layers.x + a2 * a2 * u_layers.z;
     gl_FragColor = vec4(0.0, 0.0, 0.0, a * alpha);
+}
+"#;
+
+/// Mission Control's close button: a dark round button with a white ×, filling its rect.
+/// `u_hot` (0..1) lightens it while the pointer is on it. Premultiplied output.
+pub const CLOSE_BUTTON: &str = r#"
+precision mediump float;
+varying vec2 v_coords;
+uniform vec2 size;
+uniform float alpha;
+uniform float u_hot;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+
+float segment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+void main() {
+    vec2 px = v_coords * size;
+    float r = min(size.x, size.y) * 0.5;
+    vec2 p = px - size * 0.5;
+    float d = length(p) - (r - 1.0);
+    float disc = 1.0 - smoothstep(-0.75, 0.75, d);
+    if (disc <= 0.0) { discard; }
+    // Fill, a hairline rim, the cross.
+    vec3 fill = mix(vec3(0.16, 0.16, 0.18), vec3(0.30, 0.30, 0.33), u_hot);
+    float rim = (1.0 - smoothstep(0.0, 1.2, abs(d + 0.9))) * 0.35;
+    float arm = r * 0.36;
+    float w = max(r * 0.10, 1.0);
+    float x = min(segment(p, vec2(-arm), vec2(arm)), segment(p, vec2(-arm, arm), vec2(arm, -arm)));
+    float cross = 1.0 - smoothstep(w - 0.75, w + 0.75, x);
+    vec3 c = mix(fill, vec3(1.0), max(rim, cross * 0.95));
+    float a = disc * mix(0.88, 0.95, u_hot) * alpha;
+    gl_FragColor = vec4(c * a, a);
 }
 "#;
 

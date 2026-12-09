@@ -1175,6 +1175,8 @@ pub struct WindowDraw {
     k: f64,
     /// Mission Control: the pointer is over this window's tile.
     highlight: bool,
+    /// Mission Control: its close button shows, and how lit (pointer on the button).
+    close: Option<f32>,
     /// Our title bar for X11 windows without one: its look and, once made, its texture.
     bar: Option<(crate::titlebar::Look, Option<GlesTexture>)>,
     /// Where the app asked for blur behind it (ext-background-effect), output px.
@@ -1373,7 +1375,7 @@ fn draw_window(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs,
                 e.draw(frame, e.src(), geo, &[Rectangle::from_size(geo.size)], &[])?;
             }
         }
-        return Ok(());
+        return draw_close_button(frame, programs, w, scale);
     }
     let radius = (w.radius * scale * w.k) as f32;
     // Shadow: focused windows lift higher, like macOS.
@@ -1445,7 +1447,26 @@ fn draw_window(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs,
             frame.draw_solid(edge, &[Rectangle::from_size(edge.size)], c)?;
         }
     }
-    Ok(())
+    draw_close_button(frame, programs, w, scale)
+}
+
+/// Mission Control: the hovered tile's close button on its top-left corner.
+fn draw_close_button(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, scale: f64) -> Result<(), GlesError> {
+    let Some(hot) = w.close else { return Ok(()) };
+    let f = w.frame.to_f64().to_logical(scale);
+    let c = crate::wm::close_button_centre(f).to_physical(scale);
+    let r = crate::wm::CLOSE_BUTTON_R * scale;
+    let d = (2.0 * r).round() as i32;
+    let dest = Rectangle::<i32, Physical>::new(((c.x - r).round() as i32, (c.y - r).round() as i32).into(), (d, d).into());
+    frame.render_pixel_shader_to(
+        &programs.close_button,
+        Rectangle::from_size(dest.size.to_f64().to_logical(1.0).to_buffer(1.0, Transform::Normal)),
+        dest,
+        dest.size.to_logical(1).to_buffer(1, Transform::Normal),
+        Some(&[Rectangle::from_size(dest.size)]),
+        w.alpha,
+        &[Uniform::new("u_hot", hot)],
+    )
 }
 
 fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scale: f64) -> (Vec<Elem>, Vec<WindowDraw>) {
@@ -1486,7 +1507,9 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
     };
     animating |= state.overview.as_ref().is_some_and(|o| o.moving());
     let slots = if p > 0.0 { state.overview_slots(output) } else { Vec::new() };
-    let hovered = if p > 0.98 { state.overview_hit(state.seat.get_pointer().unwrap().current_location()) } else { None };
+    let pointer_at = state.seat.get_pointer().unwrap().current_location();
+    let hovered = if p > 0.98 { state.overview_hit(pointer_at) } else { None };
+    let close_hot = if p > 0.98 { state.overview_close_hit(pointer_at) } else { None };
     let bar_hover = state.titlebar_under(state.seat.get_pointer().unwrap().current_location());
     for (window, loc) in windows {
         let geo = window.geometry();
@@ -1517,6 +1540,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let mut alpha = alpha;
         let mut render_loc = render_loc;
         let mut highlight = false;
+        let mut close = None;
         // Minimise / restore: shrink towards the dock and fade. A minimised window in Activities
         // comes out of the dock as Activities opens.
         let minimised = state.minimized.iter().any(|(m, _)| *m == window);
@@ -1547,6 +1571,11 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
             let tk = (slot.size.w / f.size.w.max(1.0)).min(1.0);
             k *= 1.0 + (tk - 1.0) * p;
             highlight = p > 0.98 && hovered.as_ref() == Some(&window);
+            if close_hot.as_ref() == Some(&window) {
+                close = Some(1.0);
+            } else if highlight && close_hot.is_none() {
+                close = Some(0.0);
+            }
         }
         // Scale about the frame's centre.
         let centre = frame.loc + frame.size.downscale(2).to_point();
@@ -1596,7 +1625,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         }
         let (over, blur): (Vec<GlassRegion>, Vec<GlassRegion>) = blur.into_iter().partition(|g| g.material.frost == crate::glass::Frost::Sharp);
         let radius = if crate::wm::is_maximized(&window) { 0.0 } else { WINDOW_RADIUS };
-        out.push(WindowDraw { elems, frame, decorate: !tiled, radius, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: !tiled, radius, focused: is_focused, alpha, k, highlight, close, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.
     state.closing.borrow_mut().retain(|c| c.progress().is_some());
@@ -1649,7 +1678,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let w = (frame.size.w as f64 * k).round() as i32;
         let h = (frame.size.h as f64 * k).round() as i32;
         frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
-        out.push(WindowDraw { elems, frame, decorate: c.decorate, radius: WINDOW_RADIUS, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None, over: Vec::new(), over_backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: c.decorate, radius: WINDOW_RADIUS, focused: c.focused, alpha, k, highlight: false, close: None, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None, over: Vec::new(), over_backdrop: None });
     }
     state.animating.set(animating);
     (below, out)

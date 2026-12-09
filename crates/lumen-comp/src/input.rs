@@ -506,17 +506,8 @@ impl Lumen {
                 let on_search = self.overview.is_some() && self.search_under(pointer.current_location()).is_some();
                 if self.overview.is_some() && !on_search {
                     // Mission Control: a click picks a window (or just leaves).
-                    if event.state() == ButtonState::Pressed && self.overview.as_ref().is_some_and(|o| !o.closing) {
-                        if let Some(w) = self.overview_hit(pointer.current_location()) {
-                            if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(&w) {
-                                // From its tile straight back, without the dock animation.
-                                if self.unminimize(&s) {
-                                    crate::wm::win_state(&w, |st| st.genie = None);
-                                }
-                            }
-                            self.focus_window(&w);
-                        }
-                        self.toggle_activities();
+                    if event.state() == ButtonState::Pressed {
+                        self.overview_click(pointer.current_location());
                     }
                     return;
                 }

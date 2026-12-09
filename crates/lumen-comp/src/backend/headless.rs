@@ -350,6 +350,11 @@ fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
         pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
     }
+    // Mission Control takes clicks itself, as input.rs does (the search field aside).
+    if state.overview.is_some() && state.search_under(at.into()).is_none() {
+        state.overview_click(at.into());
+        return;
+    }
     for st in [ButtonState::Pressed, ButtonState::Released] {
         pointer.button(state, &ButtonEvent { button, state: st, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
