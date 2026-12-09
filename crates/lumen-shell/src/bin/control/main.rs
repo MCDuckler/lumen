@@ -615,6 +615,8 @@ struct Control {
     hover: Option<Part>,
     /// Where the pointer is (surface px), for the glass light.
     pointer: Option<(f32, f32)>,
+    /// How far a slider drag runs past the track's end (px, signed), for the rubber band.
+    over: f32,
     /// The part the left button went down on.
     pressed: Option<Part>,
     /// A slider's value while it is dragged (wins over the polled status).
@@ -894,6 +896,15 @@ const TRACK_Y: f32 = 28.0;
 /// The track's centre line.
 const TRACK_CY: f32 = 42.0;
 /// Sound keeps a mute button (28 px) at its right end.
+/// A span (x, w) pulled `d` px past its right end (d > 0) or its left end (d < 0).
+fn stretch(x: f32, w: f32, d: f32) -> (f32, f32) {
+    if d >= 0.0 {
+        (x, w + d)
+    } else {
+        (x + d, w - d)
+    }
+}
+
 fn track_r(part: Part) -> f32 {
     if part == Part::Sound {
         12.0 + 36.0 + 26.0
@@ -941,12 +952,14 @@ impl Control {
                     Part::Settings | Part::Lock | Part::PowerMenu => (PILL_H / 2.0, Material::Button),
                     _ => (TILE_R, Material::Clear),
                 };
-                let (rx, ry) = ((x + dx).round() as i32, (y + dy).round() as i32);
+                // A rubber-banded slider's glass stretches with it (60 % of the track's pull).
+                let (sx, sw_) = if sliders { stretch(x + dx, w - 2.0 * dx, 0.6 * self.springs.peek(part_id(part) + 6)) } else { (x + dx, w - 2.0 * dx) };
+                let (rx, ry) = (sx.round() as i32, (y + dy).round() as i32);
                 v.push((
                     GlassRect {
                         x: rx,
                         y: ry,
-                        w: (w - 2.0 * dx).round() as i32,
+                        w: sw_.round() as i32,
                         h: (ph - 2.0 * dy).round() as i32,
                         radius: r.min((ph - 2.0 * dy) / 2.0).round() as u32,
                         material: mat,
@@ -957,7 +970,8 @@ impl Control {
                 if sliders && held > 0.02 {
                     let v_now = self.slider_value(part);
                     let tw = (w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 } - 28.0 - 26.0).max(1.0);
-                    let (kx, ky, kw, kh, rad) = knob_rect(x + TRACK_X, tw, y + TRACK_CY, v_now, 1.0, held);
+                    let (ktx, ktw) = stretch(x + TRACK_X, tw, self.springs.peek(part_id(part) + 6));
+                    let (kx, ky, kw, kh, rad) = knob_rect(ktx, ktw, y + TRACK_CY, v_now, 1.0, held);
                     // The held knob is a lens, lit from its middle.
                     v.push((
                         GlassRect {
@@ -1069,6 +1083,12 @@ impl Control {
             } else if !self.springs.has(part_id(part) + 4) {
                 self.springs.snap(part_id(part) + 4, x + w / 2.0);
                 self.springs.snap(part_id(part) + 5, y + ph / 2.0);
+            }
+            // A slider dragged past its end stretches after the pointer, ever more stiffly, and
+            // snaps back with a bounce when let go (spring 6, px).
+            if matches!(part, Part::Brightness | Part::Sound) {
+                let pull = if is_held && self.drag.is_some() { 12.0 * (self.over / 48.0).tanh() } else { 0.0 };
+                self.springs.get_with(part_id(part) + 6, pull, if pull != 0.0 { presets::PRESS } else { presets::RELEASE });
             }
             // The transport buttons press on their own (MacShell's PlayerBtn): springs 6..8.
             if part == Part::Media {
@@ -1398,6 +1418,7 @@ impl Control {
         let cy = y + TRACK_CY;
         let sw = w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 };
         let (tx, tw) = (x + TRACK_X, (sw - 28.0 - 26.0).max(1.0));
+        let (tx, tw) = stretch(tx, tw, self.springs.peek(part_id(part) + 6));
         let v = value.clamp(0.0, 1.0);
         c.rounded_rect(tx, cy - 2.0, tw, 4.0, 2.0, [1.0, 1.0, 1.0, 0.20]);
         if v > 0.0 {
@@ -1655,6 +1676,7 @@ impl Widget for Control {
         let hit = self.hit(x, y);
         self.pressed = hit.map(|h| h.0);
         self.drag = None;
+        self.over = 0.0;
         if let Some((part @ (Part::Brightness | Part::Sound), px, py, pw)) = hit {
             let on_speaker = part == Part::Sound && x > px + pw - 12.0 - 32.0;
             if y >= py + TRACK_Y - 6.0 && !on_speaker {
@@ -1688,6 +1710,8 @@ impl Widget for Control {
             return false;
         };
         let f = Self::frac(part, x as f32, px, pw);
+        let (raw, len) = (x as f32 - px - TRACK_X, pw - TRACK_X - track_r(part));
+        self.over = if raw < 0.0 { raw } else if raw > len { raw - len } else { 0.0 };
         self.drag = Some(f);
         // The worker runs only the newest value; no need to throttle here.
         self.set_slider(part, f);
@@ -1970,6 +1994,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st,
         hover: None,
         pointer: None,
+        over: 0.0,
         pressed: None,
         drag: None,
         worker,
