@@ -190,8 +190,16 @@ fn publish(state: &Lumen, outputs: &[(Output, f64)]) {
         }));
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let path = dir.join("lumen-displays.json");
-    let tmp = dir.join(".lumen-displays.json.tmp");
+    // Settings reads the shared file: only a session on real screens writes it, so a nested or
+    // headless test compositor never replaces it with its own pretend display.
+    let pretend = outputs.iter().all(|(o, _)| matches!(o.name().as_str(), "headless" | "winit"));
+    let file = if pretend {
+        format!("lumen-displays-{}.json", state.socket_name.to_string_lossy())
+    } else {
+        "lumen-displays.json".to_string()
+    };
+    let path = dir.join(&file);
+    let tmp = dir.join(format!(".{file}.tmp"));
     if std::fs::write(&tmp, serde_json::to_vec_pretty(&list).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
