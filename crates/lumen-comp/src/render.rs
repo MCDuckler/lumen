@@ -437,8 +437,9 @@ impl Pipeline {
             let mut steps: Vec<(usize, bool, bool)> = Vec::new();
             for (i, w) in windows.iter().enumerate() {
                 steps.push((i, false, !w.blur.is_empty()));
-                if !w.popups.is_empty() {
-                    steps.push((i, true, !w.popup_blur.is_empty()));
+                // The popup step also draws the window's control glass, over the window.
+                if !w.popups.is_empty() || !w.over.is_empty() {
+                    steps.push((i, true, !w.popup_blur.is_empty() || !w.over.is_empty()));
                 }
             }
             let reach = (2i32 << passes) * 2 + (24.0 * scale) as i32;
@@ -447,9 +448,13 @@ impl Pipeline {
             loop {
                 if !base {
                     let (i, pop, _) = steps[s];
-                    let rects = if pop { &windows[i].popup_blur } else { &windows[i].blur };
+                    let rects: Vec<&GlassRegion> = if pop {
+                        windows[i].popup_blur.iter().chain(windows[i].over.iter()).collect()
+                    } else {
+                        windows[i].blur.iter().collect()
+                    };
                     let areas: Vec<Rectangle<i32, Physical>> = rects
-                        .iter()
+                        .into_iter()
                         .filter_map(|g| {
                             let r = &g.rect;
                             let (x0, y0) = (r.loc.x.floor() as i32 - reach, r.loc.y.floor() as i32 - reach);
@@ -471,6 +476,9 @@ impl Pipeline {
                                     renderer.blit(&bfb, &mut sfb, *a, *a, TextureFilter::Nearest)?;
                                 }
                             }
+                        }
+                        if pop && !windows[i].over.is_empty() {
+                            windows[i].over_backdrop = Some(scene.clone());
                         }
                         let mut src = scene;
                         for (j, dst) in wdown.iter().chain(wup.iter()).enumerate() {
@@ -1106,6 +1114,10 @@ pub struct WindowDraw {
     popups: Vec<RescaleRenderElement<WinElem>>,
     popup_blur: Vec<GlassRegion>,
     popup_backdrop: Option<GlesTexture>,
+    /// Control glass the app asked for on top of itself (Frost::Sharp: toolbar buttons), and
+    /// the scene with the window drawn, unblurred, that it refracts. Drawn in the popup step.
+    over: Vec<GlassRegion>,
+    over_backdrop: Option<GlesTexture>,
 }
 
 /// Window corner radius, logical px (macOS Tahoe: ~16 for plain windows).
@@ -1226,6 +1238,12 @@ fn surface_blur_rects(
 
 /// A window's popups: their glass (the scene under them blurred, the window included), then them.
 fn draw_popups(frame: &mut GlesFrame<'_, '_>, programs: &crate::glass::Programs, w: &WindowDraw, size: Size<i32, Physical>, scale: f64) -> Result<(), GlesError> {
+    if let Some(tex) = &w.over_backdrop {
+        for region in &w.over {
+            let clip = w.decorate.then(|| w.frame.to_f64());
+            draw_glass_clipped(frame, tex, &programs.glass, region, size, scale, w.alpha * region.alpha, clip)?;
+        }
+    }
     if let Some(tex) = &w.popup_backdrop {
         for region in &w.popup_blur {
             draw_glass_alpha(frame, tex, &programs.glass, region, size, scale, w.alpha * region.alpha)?;
@@ -1501,7 +1519,8 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         if blur.is_empty() && crate::manage::app_id_of(&window).is_some_and(|a| crate::app_glass::wants(&a)) {
             blur.push(GlassRegion { rect: frame.to_f64(), radius: WINDOW_RADIUS * scale * k, material: Material::WINDOW, alpha: 1.0 });
         }
-        out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None });
+        let (over, blur): (Vec<GlassRegion>, Vec<GlassRegion>) = blur.into_iter().partition(|g| g.material.frost == crate::glass::Frost::Sharp);
+        out.push(WindowDraw { elems, frame, decorate: !tiled, focused: is_focused, alpha, k, highlight, bar, blur, backdrop: None, popups, popup_blur, popup_backdrop: None, over, over_backdrop: None });
     }
     // Windows that just closed: their last picture shrinks a little and fades.
     state.closing.borrow_mut().retain(|c| c.progress().is_some());
@@ -1554,7 +1573,7 @@ fn scene_below(renderer: &mut GlesRenderer, state: &Lumen, output: &Output, scal
         let w = (frame.size.w as f64 * k).round() as i32;
         let h = (frame.size.h as f64 * k).round() as i32;
         frame = Rectangle::new((centre.x - w / 2, centre.y - h / 2).into(), (w, h).into());
-        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None });
+        out.push(WindowDraw { elems, frame, decorate: c.decorate, focused: c.focused, alpha, k, highlight: false, bar, blur: Vec::new(), backdrop: None, popups: Vec::new(), popup_blur: Vec::new(), popup_backdrop: None, over: Vec::new(), over_backdrop: None });
     }
     state.animating.set(animating);
     (below, out)

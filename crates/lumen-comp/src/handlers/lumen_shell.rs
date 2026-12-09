@@ -95,7 +95,7 @@ pub fn commit(surface: &WlSurface) {
 }
 
 pub fn init_globals(dh: &DisplayHandle) {
-    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(5, ());
+    dh.create_global::<Lumen, LumenGlassManagerV1, ()>(6, ());
     dh.create_global::<Lumen, LumenShellV1, ()>(3, ());
 }
 
@@ -140,6 +140,7 @@ fn material_of(m: smithay::reexports::wayland_server::WEnum<WireMaterial>) -> Ma
         Ok(WireMaterial::Sidebar) => Material::SIDEBAR,
         Ok(WireMaterial::Window) => Material::WINDOW,
         Ok(WireMaterial::Flat) => Material::FLAT,
+        Ok(WireMaterial::Control) => Material::CONTROL,
         _ => Material::SLAB,
     }
 }

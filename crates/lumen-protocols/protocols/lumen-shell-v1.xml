@@ -4,7 +4,7 @@
     Copyright 2026 the Lumen authors. MIT license.
   </copyright>
 
-  <interface name="lumen_glass_manager_v1" version="5">
+  <interface name="lumen_glass_manager_v1" version="6">
     <description summary="Liquid Glass behind client surfaces">
       Lets a client ask the compositor to draw Liquid Glass behind parts of its surfaces. The
       compositor draws the glass from the live scene behind the surface; the client draws only
@@ -26,7 +26,7 @@
     </enum>
   </interface>
 
-  <interface name="lumen_glass_v1" version="5">
+  <interface name="lumen_glass_v1" version="6">
     <description summary="glass regions of one surface">
       Regions are double-buffered: they take effect on the next wl_surface.commit. Coordinates are
       surface-local, in logical pixels.
@@ -45,6 +45,7 @@
       <entry name="sidebar" value="5" summary="a pane inside an app window: lens and rim, the app tints it" since="4"/>
       <entry name="window" value="6" summary="behind a whole app window: shallow lens, the app tints it" since="4"/>
       <entry name="flat" value="7" summary="frosted strip with no lens, rim or shadow: the menu bar's background" since="5"/>
+      <entry name="control" value="8" summary="a glass control over the app's own content (toolbar buttons): drawn on top of the surface, refracting what the surface drew under it at its rim, clear in the middle so what the app drew there (the button's symbol) stays sharp" since="6"/>
     </enum>
 
     <request name="clear">

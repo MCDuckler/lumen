@@ -379,6 +379,10 @@ pub enum Frost {
     Light,
     /// The full Kawase frost (popovers, MacShell's 28 px top-bar popover blur).
     Full,
+    /// No blur, and over the surface rather than under it: control glass refracts the app's
+    /// own pixels (toolbar buttons over its content). Sharp, so the symbol the app drew in
+    /// the middle stays readable.
+    Sharp,
 }
 
 /// How one glass region looks: MacShell's liquidglass.frag parameters as its components pass
@@ -477,6 +481,21 @@ impl Material {
 
     /// Small glass buttons and pills (CCBtn / CCPill: thickness 14, strength 0.6).
     pub const BUTTON: Material = gglass(14.0, 0.6, 0.0, 1.0);
+
+    /// A glass control on top of an app's own content (toolbar capsules): BUTTON's lens over
+    /// the app's sharp pixels, a light tint, flat in the middle.
+    pub const CONTROL: Material = {
+        let mut m = gglass(14.0, 0.6, 0.0, 1.0);
+        // A narrow, shallow bend: the symbols sit close to the ends of a small capsule and
+        // must not be pulled into the rim; little colour fringing for the same reason.
+        m.bezel = 9.0;
+        m.thickness = 6.0;
+        m.dispersion = 0.015;
+        m.magnify = 0.0;
+        m.tint = 0.10;
+        m.frost = Frost::Sharp;
+        m
+    };
 
     /// A Control Center page (the Wi-Fi page: thickness 22, shadow 0.45).
     pub const PANEL: Material = gglass(22.0, 1.0, 0.45, 0.0);
