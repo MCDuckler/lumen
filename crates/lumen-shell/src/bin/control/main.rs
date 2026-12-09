@@ -856,6 +856,13 @@ fn animate_canvas(c: &mut Canvas, k: f32, alpha: f32, blur: f32) {
 
 /// The slider knob (x, y, w, h, radius): MacShell's 21 x 14 rounded square, 27 x 17 held,
 /// popping in from half size with the hover spring.
+/// The knob stretched between its two edge positions `vl` and `vr` (each a value 0..1).
+fn knob_span(tx: f32, tw: f32, cy: f32, vl: f32, vr: f32, k: f32, held: f32) -> (f32, f32, f32, f32, f32) {
+    let (ax, ay, aw, ah, rad) = knob_rect(tx, tw, cy, vl.min(vr), k, held);
+    let (bx, _, bw, _, _) = knob_rect(tx, tw, cy, vl.max(vr), k, held);
+    (ax, ay, (bx + bw - ax).max(aw), ah, rad)
+}
+
 fn knob_rect(tx: f32, tw: f32, cy: f32, v: f32, k: f32, held: f32) -> (f32, f32, f32, f32, f32) {
     let sc = 0.5 + 0.5 * k.min(1.2);
     let (kw, kh) = ((21.0 + 6.0 * held) * sc, (14.0 + 3.0 * held) * sc);
@@ -971,7 +978,9 @@ impl Control {
                     let v_now = self.slider_value(part);
                     let tw = (w - 24.0 - if part == Part::Sound { 36.0 } else { 0.0 } - 28.0 - 26.0).max(1.0);
                     let (ktx, ktw) = stretch(x + TRACK_X, tw, self.springs.peek(part_id(part) + 6));
-                    let (kx, ky, kw, kh, rad) = knob_rect(ktx, ktw, y + TRACK_CY, v_now, 1.0, held);
+                    let _ = v_now;
+                    let (vl, vr) = (self.springs.peek(part_id(part) + 7), self.springs.peek(part_id(part) + 8));
+                    let (kx, ky, kw, kh, rad) = knob_span(ktx, ktw, y + TRACK_CY, vl, vr, 1.0, held);
                     // The held knob is a lens, lit from its middle.
                     v.push((
                         GlassRect {
@@ -1089,6 +1098,16 @@ impl Control {
             if matches!(part, Part::Brightness | Part::Sound) {
                 let pull = if is_held && self.drag.is_some() { 12.0 * (self.over / 48.0).tanh() } else { 0.0 };
                 self.springs.get_with(part_id(part) + 6, pull, if pull != 0.0 { presets::PRESS } else { presets::RELEASE });
+            }
+            // The knob's edges follow the value on their own springs (7 left, 8 right): the one
+            // ahead leads (LENS_LEAD), the one behind trails (LENS_TRAIL), so a quick drag
+            // stretches the knob in its direction, as MacShell's GlassSwitch lens.
+            if matches!(part, Part::Brightness | Part::Sound) {
+                let v = self.slider_value(part).clamp(0.0, 1.0);
+                let up = v >= self.springs.peek(part_id(part) + 7) || !self.springs.has(part_id(part) + 7);
+                let (lead, trail) = (presets::LENS_LEAD, presets::LENS_TRAIL);
+                self.springs.get_with(part_id(part) + 7, v, if up { trail } else { lead });
+                self.springs.get_with(part_id(part) + 8, v, if up { lead } else { trail });
             }
             // The transport buttons press on their own (MacShell's PlayerBtn): springs 6..8.
             if part == Part::Media {
@@ -1436,7 +1455,8 @@ impl Control {
         // The knob: 21 x 14 on hover, 27 x 17 while held (its glass comes from the compositor).
         let k = hover.max(held).clamp(0.0, 1.3);
         if k > 0.01 {
-            let (kx, ky, kw, kh, rad) = knob_rect(tx, tw, cy, v, k, held);
+            let (vl, vr) = (self.springs.peek(part_id(part) + 7), self.springs.peek(part_id(part) + 8));
+            let (kx, ky, kw, kh, rad) = knob_span(tx, tw, cy, vl, vr, k, held);
             let a = (k * 1.6).min(1.0);
             let solid = (1.0 - held * 1.4).max(0.0);
             if solid > 0.0 {
