@@ -6,7 +6,7 @@ use lumen_protocols::client::lumen_glass_v1::Material;
 use lumen_shell::{
     apps::{self, App},
     layer::{self, Ctl, GlassRect, ShellModel, Spec, Widget},
-    liquid::Springs,
+    liquid::{presets, Springs},
     ui::{load_icon, Canvas, Font},
 };
 use resvg::tiny_skia::Pixmap;
@@ -332,14 +332,16 @@ impl Widget for Dock {
             geo.icons.push((i, x, (wslot - GAP * present[i]).max(0.0)));
             let id = &slot.app.id;
             let hover = self.springs.get(spring_id(id, 1), (self.hover == Some(i)) as u8 as f32);
-            let held = self.springs.get(spring_id(id, 2), (self.pressed == Some(i)) as u8 as f32);
+            // Pressed icons sink and shrink to 90 %, and bounce back past full size when let go.
+            let is_held = self.pressed == Some(i);
+            let held = self.springs.get_with(spring_id(id, 2), is_held as u8 as f32, if is_held { presets::PRESS } else { presets::RELEASE });
             let mut lift = if self.magnify { 0.0 } else { 2.0 * hover } - 1.5 * held;
             if let Some(t) = self.bouncing.get(id) {
                 // Each hop eases out of the landing and slows at the top.
                 let p = (t.elapsed().as_secs_f32() / BOUNCE_T).fract();
                 lift += BOUNCE_H * (std::f32::consts::PI * p).sin().powf(0.8);
             }
-            let size = size * (1.0 - 0.06 * held);
+            let size = size * (1.0 - 0.10 * held);
             let ix = x + ((wslot - GAP * present[i]) - size) / 2.0;
             let iy = bottom - size - lift - (ICON * scales[i] * present[i] - size) / 2.0;
             if size > 0.5 {
