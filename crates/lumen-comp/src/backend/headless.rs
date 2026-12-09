@@ -197,6 +197,20 @@ pub fn init(event_loop: &mut EventLoop<CalloopData>, data: &mut CalloopData, opt
                     }
                     continue;
                 }
+                // `move:X,Y` moves the pointer; `down:X,Y` / `up:X,Y` move there and press or
+                // release the left button (to look at a held control).
+                if let Some((v, kind)) = p
+                    .strip_prefix("move:")
+                    .map(|v| (v, 0))
+                    .or_else(|| p.strip_prefix("down:").map(|v| (v, 1)))
+                    .or_else(|| p.strip_prefix("up:").map(|v| (v, 2)))
+                {
+                    let n: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if n.len() == 2 {
+                        test_pointer(state, (n[0], n[1]), kind, (t * 1000.0) as u32);
+                    }
+                    continue;
+                }
                 // `--shot SECS:drag:X1,Y1,X2,Y2` drags with the left button from one point to the
                 // other.
                 if let Some(v) = p.strip_prefix("drag:") {
@@ -295,6 +309,22 @@ fn test_click(state: &mut Lumen, at: (f64, f64), button: u32, time: u32) {
     }
     for st in [ButtonState::Pressed, ButtonState::Released] {
         pointer.button(state, &ButtonEvent { button, state: st, serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(state);
+    }
+}
+
+/// Test input: pointer to `at`, then 1 = press / 2 = release the left button (0 = just move).
+fn test_pointer(state: &mut Lumen, at: (f64, f64), kind: u8, time: u32) {
+    use smithay::{backend::input::ButtonState, input::pointer::{ButtonEvent, MotionEvent}, utils::SERIAL_COUNTER};
+    let pointer = state.seat.get_pointer().unwrap();
+    for _ in 0..2 {
+        let under = state.surface_under(at.into());
+        pointer.motion(state, under, &MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(state);
+    }
+    if kind > 0 {
+        let st = if kind == 1 { ButtonState::Pressed } else { ButtonState::Released };
+        pointer.button(state, &ButtonEvent { button: 0x110, state: st, serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(state);
     }
 }
